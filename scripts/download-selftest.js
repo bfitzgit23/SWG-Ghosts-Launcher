@@ -28,16 +28,26 @@ const { downloadFileFromUrl } = require('../download');
 
 const UA = { 'User-Agent': 'GhostsLauncher' };
 const HOST = 'https://swg-ghosts.online';
-const BASES = { precu: HOST + '/tre/', 'precu-testcenter': HOST + '/tre/', nge: HOST + '/tre/cu/' };
+// 'eif' is the SD channel: the Stardust client. 'stardust' stays as an alias
+// for the 2.2.25 test command.
+const SD_BASE = HOST + '/tre/stardust/';
+const BASES = { precu: HOST + '/tre/', 'precu-testcenter': HOST + '/tre/', nge: HOST + '/tre/cu/', eif: SD_BASE, stardust: SD_BASE };
 const MANIFESTS = {
   precu: HOST + '/tre/required-files.json',
   'precu-testcenter': HOST + '/tre/required-files.json',
-  nge: HOST + '/tre/cu/required-files.json'
+  nge: HOST + '/tre/cu/required-files.json',
+  eif: SD_BASE + 'required-files.json',
+  stardust: SD_BASE + 'required-files.json'
 };
 
 // Files whose bytes the CDN has been caught rewriting, plus one of each shape
 // the launcher actually ships (DLL, exe, cfg) so a transport change shows up.
 const ALWAYS = ['D3D9.dll', 'swgemu.cfg', 'patch-notes.html'];
+// The SD channel ships the Stardust executable set; those are the entries that
+// matter there.
+const SD_ALWAYS = ['SWGEmu.exe', 'StardustLauncher.exe', 'StardustLauncher.exe.config'];
+const ALWAYS_BY_VERSION = { eif: SD_ALWAYS, stardust: SD_ALWAYS };
+const alwaysFor = (v) => ALWAYS_BY_VERSION[v] || ALWAYS;
 const TEXT_EXT = /\.(html?|txt|md|json|xml|cfg|ini|fx|fxh)$/i;
 
 const args = process.argv.slice(2);
@@ -124,7 +134,7 @@ function controlFetch(url) {
 
 async function controlCheck(manifest) {
   console.log('--- control: same URLs fetched with no Accept header');
-  for (const name of ALWAYS) {
+  for (const name of alwaysFor(version)) {
     const entry = manifest.find((e) => e.name === name);
     if (!entry) continue;
     try {
@@ -158,7 +168,7 @@ function main() {
     } else {
       const byName = new Map(manifest.map((e) => [e.name, e]));
       targets = manifest.filter((e) => TEXT_EXT.test(e.name));
-      for (const name of ALWAYS) {
+      for (const name of alwaysFor(version)) {
         const entry = byName.get(name);
         if (entry && !targets.includes(entry)) targets.push(entry);
       }

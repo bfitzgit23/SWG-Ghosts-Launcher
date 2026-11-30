@@ -153,9 +153,9 @@ window.addEventListener('DOMContentLoaded', () => {
 
       const savedVersion = await ipcRenderer.invoke('get-game-version');
       if (savedVersion) {
-        // A profile saved on the old GiF channel (nge) comes back on the same
-        // button, which is now the NGE-HYBRID channel.
-        const wanted = savedVersion === 'nge' ? 'eif' : savedVersion;
+        // Old profiles: the GiF channel (nge) and 2.2.25's separate Stardust
+        // channel both come back on the SD button.
+        const wanted = (savedVersion === 'nge' || savedVersion === 'stardust') ? 'eif' : savedVersion;
         const radio = gameVersionRadios.find(r => r.value === wanted);
         if (radio) radio.checked = true;
       }
@@ -195,21 +195,21 @@ window.addEventListener('DOMContentLoaded', () => {
   // Install Directory / Game Version
   // ------------------------------
   function versionLabel(version) {
-    if (version === 'nge') return 'SD';
-    // The SD button installs the NGE client (SwgClient_r.exe).
-    if (version === 'eif') return 'SD';
+    // SD is the Stardust client; nge is the legacy GiF profile that migrates
+    // onto the same button.
+    if (version === 'nge' || version === 'eif' || version === 'stardust') return 'SD';
     return version === 'precu-testcenter' ? 'PRE-CU TEST CENTER' : 'PRE-CU';
   }
 
   function versionValidExe(version, lowerName) {
-    // NGE-HYBRID launches the NGE client; the Pre-CU channels launch SWGEmu.exe.
-    if (version === 'eif' || version === 'nge') return lowerName === 'swgclient_r.exe';
+    // The legacy GiF profile still points at the NGE client; the Pre-CU
+    // channels run SWGEmu.exe. SD never reaches this: it has no exe picker.
+    if (version === 'nge') return lowerName === 'swgclient_r.exe';
     return lowerName === 'swgemu.exe';
   }
 
   function versionExeSettingKey(version) {
     if (version === 'nge') return 'ngeExecutable';
-    if (version === 'eif') return 'eifExecutable';
     return version === 'precu-testcenter' ? 'precuTestCenterExecutable' : 'precuExecutable';
   }
 
@@ -228,7 +228,22 @@ window.addEventListener('DOMContentLoaded', () => {
       updateStatus(`${versionLabel(gameVersion)} install directory: ${installDir}`);
     } else {
       currentDirectoryElement.textContent = `No ${versionLabel(gameVersion)} install directory set`;
-      updateStatus(`Set a ${versionLabel(gameVersion)} installation directory`);
+      let notice = `Set a ${versionLabel(gameVersion)} installation directory`;
+
+      if (gameVersion === 'eif') {
+        // The SD button used to install the NGE client. Name that old folder and
+        // say it was left alone rather than just losing the player's path.
+        try {
+          const legacy = await ipcRenderer.invoke('get-legacy-sd-dir');
+          if (legacy) {
+            currentDirectoryElement.textContent =
+              `No ${versionLabel(gameVersion)} install directory set (old NGE install: ${legacy})`;
+            notice = 'The SD client is now Stardust — choose a new folder; your old NGE install is untouched.';
+          }
+        } catch (_) {}
+      }
+
+      updateStatus(notice);
     }
   }
 
@@ -236,6 +251,24 @@ window.addEventListener('DOMContentLoaded', () => {
     try {
       const selectedDir = await ipcRenderer.invoke('select-directory');
       if (selectedDir) {
+        // The SD button now installs the Stardust client, but the old SD folder
+        // still holds the NGE client (SwgClient_r.exe + ILM tre files). The two
+        // clients must not share a folder, so stop before that becomes the target.
+        if (gameVersion === 'eif' && fs.existsSync(selectedDir)) {
+          // NGE (SwgClient_r.exe / ILM tress) and Pre-CU (SwgClientSetup_r.exe)
+          // folders must not be used as the Stardust client's target either.
+          const otherClient = ['SwgClient_r.exe', 'SwgClientSetup_r.exe', 'ILM_ui.tre']
+            .some(name => fs.existsSync(path.join(selectedDir, name)));
+          if (otherClient) {
+            const proceed = confirm(
+              'This folder already contains another Ghosts client (NGE or Pre-CU).\n\n' +
+              'The SD channel now installs the Stardust client, and the two clients ' +
+              'must not share a folder. Choose a new, empty folder instead.\n\n' +
+              'Use this folder anyway?'
+            );
+            if (!proceed) return;
+          }
+        }
         installDir = selectedDir;
         currentDirectoryElement.textContent = installDir;
         await ipcRenderer.invoke('save-install-dir', {
@@ -326,10 +359,20 @@ window.addEventListener('DOMContentLoaded', () => {
         dir: installDir
       });
 
-      // If the selected directory is wrong, let the user choose the actual
-      // executable. This path is then remembered for that version.
+      // Other channels keep the pre-existing repair path: when their exe is not
+      // found, the player can point at it and the path is remembered. SD has no
+      // such path - it resolves SWGEmu.exe itself and returns below.
       if (!diagnostic.ok) {
         updateStatus(diagnostic.message || diagnostic.error || 'Game executable not found.');
+
+        // The SD channel has no executable picker: Play either finds the
+        // Stardust client's own exe or the client is not installed yet. A real
+        // error (missing folder, permissions) is kept instead of a scan hint.
+        if (gameVersion === 'eif') {
+          updateStatus(diagnostic.error || `${versionLabel(gameVersion)} is not installed in this folder yet — press QUICK SCAN to download the Stardust client, then press Play.`);
+          return;
+        }
+
         const ok = confirm(
           `${diagnostic.expected || 'Game executable'} was not found in this installation directory.\n\n` +
           `Would you like to select the executable manually?`
@@ -345,7 +388,7 @@ window.addEventListener('DOMContentLoaded', () => {
         const valid = versionValidExe(gameVersion, pickedName);
 
         if (!valid) {
-          updateStatus(`Please select ${gameVersion === 'eif' ? 'SwgClient_r.exe' : 'SWGEmu.exe'} for the ${versionLabel(gameVersion)} client.`);
+          updateStatus(`Please select a client .exe (for example SWGEmu.exe) for the ${versionLabel(gameVersion)} client.`);
           return;
         }
 
@@ -378,8 +421,10 @@ window.addEventListener('DOMContentLoaded', () => {
       // available from the buttons for repairing an install.
       const foundExeName = path.basename(exePath);
 
-      if (gameVersion === 'precu-testcenter') {
-        updateStatus('Configuring PRE-CU Test Center login server...');
+      // Both of these clients ship with someone else's login server configured;
+      // Play points them at Ghosts before starting.
+      if (gameVersion === 'precu-testcenter' || gameVersion === 'eif') {
+        updateStatus(`Configuring ${versionLabel(gameVersion)} login server...`);
         const loginResult = await ipcRenderer.invoke('configure-server-login', {
           version: gameVersion,
           dir: installDir
@@ -388,7 +433,7 @@ window.addEventListener('DOMContentLoaded', () => {
         if (!loginResult || !loginResult.success) {
           throw new Error(
             loginResult?.error ||
-            'Could not configure the PRE-CU Test Center login server.'
+            `Could not configure the ${versionLabel(gameVersion)} login server.`
           );
         }
       }
@@ -551,15 +596,10 @@ window.addEventListener('DOMContentLoaded', () => {
     return 'Run a scan, then press Play again.';
   }
 
-  function versionManifestUrl(version) {
-    if (version === 'nge') return 'https://swg-ghosts.online/tre/cu/required-files.json';
-    if (version === 'eif') return 'https://swg-ghosts.online/tre/nge/required-files.json';
-    return 'https://swg-ghosts.online/tre/required-files.json';
-  }
-
   function versionFileUrl(version) {
     if (version === 'nge') return 'https://swg-ghosts.online/tre/cu/';
-    if (version === 'eif') return 'https://swg-ghosts.online/tre/nge/';
+    // The SD button ships the Stardust client.
+    if (version === 'eif' || version === 'stardust') return 'https://swg-ghosts.online/tre/stardust/';
     return 'https://swg-ghosts.online/tre/';
   }
 
@@ -570,7 +610,7 @@ window.addEventListener('DOMContentLoaded', () => {
     const normalFiles = selectedFiles.filter(file => !isSharedUiFile(file));
 
     // Shared UI/scaling files are hosted in the shared /tre/ tree. Only the
-    // legacy 'nge' value borrows them: the NGE-HYBRID channel ships its own
+    // legacy 'nge' value borrows them: the SD (Stardust) channel ships its own
     // complete ui/ tree, so pulling the shared one would overwrite it.
     const sharedFiles = gameVersion === 'nge'
       ? await ipcRenderer.invoke('load-required-files', 'precu')
