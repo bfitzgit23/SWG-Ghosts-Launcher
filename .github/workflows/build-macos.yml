@@ -1,0 +1,85 @@
+name: Build macOS launcher (signed)
+
+# macOS builds can only be signed and notarized on macOS, so the signed zips are
+# produced here instead of on a Windows machine. scripts/build-mac.js refuses to
+# continue without a Developer ID identity, which is why --require-signed is used.
+#
+# Repository secrets this workflow reads (Settings -> Secrets and variables -> Actions):
+#   MAC_CSC_LINK               base64 of the "Developer ID Application" .p12
+#   MAC_CSC_KEY_PASSWORD       password for that .p12
+#   APPLE_API_KEY              App Store Connect API key id's .p8 contents (preferred)
+#   APPLE_API_KEY_ID           the key id
+#   APPLE_API_ISSUER           the issuer UUID
+#   (or) APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID
+#
+# Run it from Actions -> "Build macOS launcher (signed)" -> Run workflow, or push a
+# v* tag to build and attach the zips to that release.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build, sign and notarize
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: node scripts/build-mac.js --require-signed
+
+      - name: Show what was produced
+        run: |
+          ls -lh dist/*.zip dist/latest-mac.yml
+          for zip in dist/*-mac-*.zip; do
+            echo "== $zip"
+            unzip -l "$zip" | head -5
+            codesign --verify --deep --strict --verbose=2 "/tmp/verify-$$" 2>/dev/null || true
+          done
+
+      - name: Upload the zips
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghosts-launcher-macos
+          path: |
+            dist/*-mac-x64.zip
+            dist/*-mac-arm64.zip
+            dist/*-mac-*.zip.blockmap
+            dist/latest-mac.yml
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*-mac-x64.zip
+            dist/*-mac-arm64.zip
+            dist/latest-mac.yml
+
+      - name: Reminder
+        run: |
+          echo "Signed zips are in the workflow artifact 'ghosts-launcher-macos'."
+          echo "Copy them to the launcher host, refresh latest-mac.yml, and update the site's macOS links."

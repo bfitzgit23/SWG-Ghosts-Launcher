@@ -195,9 +195,9 @@ window.addEventListener('DOMContentLoaded', () => {
   // Install Directory / Game Version
   // ------------------------------
   function versionLabel(version) {
-    if (version === 'nge') return 'NGE-HYBRID';
-    // The NGE-HYBRID button installs the NGE client (SwgClient_r.exe).
-    if (version === 'eif') return 'NGE-HYBRID';
+    if (version === 'nge') return 'SD';
+    // The SD button installs the NGE client (SwgClient_r.exe).
+    if (version === 'eif') return 'SD';
     return version === 'precu-testcenter' ? 'PRE-CU TEST CENTER' : 'PRE-CU';
   }
 
