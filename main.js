@@ -44,7 +44,7 @@ const PRECU_TESTCENTER_LOGIN_IP = '212.28.185.14';
 // The SD channel ships the Stardust client, whose stock swgemu_login.cfg points
 // at the Stardust project's own server. Play retargets it at Ghosts-SD, the same
 // login the Pre-CU client uses.
-const SD_LOGIN_HOST = 'login.swg-ghosts.online';
+const SD_LOGIN_HOST = '169.58.32.19';
 const SD_LOGIN_PORT = 44453;
 const SWGEmu_EXE_FILENAME = 'SWGEmu.exe';
 const SWGEmu_EXE_ALT_FILENAMES = ['SWGEmu.exe', 'SWGEmu.exe.patched', 'swgemu.exe'];
