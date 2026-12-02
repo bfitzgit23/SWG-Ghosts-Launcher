@@ -146,12 +146,6 @@ function main() {
   let quietSince = 0;
 
   while (Date.now() < deadline) {
-    // If Windows' installer relaunch already brought the launcher back, we are done.
-    if (imageRunning(appExe)) {
-      log('launcher is already running again');
-      return;
-    }
-
     const installerBusy = installerPath ? imageRunning(installerPath) : false;
 
     if (installerBusy) {
@@ -162,10 +156,21 @@ function main() {
       continue;
     }
 
-    // Give the installer time to appear before deciding it never will.
+    // Give the installer time to appear before deciding it never will. This wait
+    // also keeps the check below honest: Electron's leftover GPU/renderer
+    // processes still answer to the launcher's image name for a moment after the
+    // main process exits, so testing it this early returned before the installer
+    // had started. Past the grace window, a live launcher image really is the
+    // installer's own relaunch.
     if (!sawInstaller && Date.now() - startedAt < INSTALLER_GRACE_MS) {
       sleep(POLL_MS);
       continue;
+    }
+
+    // If Windows' installer relaunch already brought the launcher back, we are done.
+    if (imageRunning(appExe)) {
+      log('launcher is already running again');
+      return;
     }
 
     // Nothing is installing and there is no executable to start: stop waiting for

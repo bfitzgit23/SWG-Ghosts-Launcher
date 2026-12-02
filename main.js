@@ -1237,7 +1237,31 @@ ipcMain.handle('get-install-dir', (event, version = 'precu') => {
     // (NGE) folder: the two clients must not share a directory.
     return settings.sdInstallDir || settings.stardustInstallDir || null;
   }
-  if (version === 'nge') return settings.ngeInstallDir || null;
+  if (version === 'nge') {
+    // 2.2.28/2.2.29 renamed the old SD profile to NGE, so a profile saved before
+    // the rename has no ngeInstallDir and keeps its NGE folder under
+    // eifInstallDir. Migrate that once, here - and only when the folder really is
+    // the NGE client (it ships ILM_ui.tre and SwgClient_r.exe) rather than a
+    // Stardust install. A stored ngeInstallDir is never second-guessed: it may be
+    // a folder the player has just picked, and an empty new target must win.
+    if (!settings.ngeInstallDir && settings.eifInstallDir) {
+      const legacy = settings.eifInstallDir;
+      const looksNge = (() => {
+        try {
+          return fs.existsSync(path.join(legacy, 'ILM_ui.tre')) &&
+            fs.existsSync(path.join(legacy, 'SwgClient_r.exe')) &&
+            !fs.existsSync(path.join(legacy, 'StardustLauncher.exe'));
+        } catch (_) {
+          return false;
+        }
+      })();
+      if (looksNge) {
+        settings.ngeInstallDir = legacy;
+        try { fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2)); } catch (_) {}
+      }
+    }
+    return settings.ngeInstallDir || null;
+  }
   if (version === 'precu-testcenter') return settings.precuTestCenterInstallDir || null;
   return settings.precuInstallDir || null;
   } catch (_) {
