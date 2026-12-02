@@ -36,16 +36,17 @@ let mainWindow;
 
 // Keep ONE source of truth for your patch base
 const PRECU_BASE_URL = 'https://swg-ghosts.online/tre/';
-const CU_BASE_URL = 'https://swg-ghosts.online/tre/cu/';
+// NGE channel: the NGE client modded for Evolve (SwgClient_r.exe + its TREs).
+const NGE_BASE_URL = 'https://swg-ghosts.online/tre/nge/';
 // SD channel ('eif' is the historical settings id): the Stardust client, with
 // its own tree under /tre/stardust/, install folder and executable set.
 const SD_BASE_URL = 'https://swg-ghosts.online/tre/stardust/';
 const PRECU_TESTCENTER_LOGIN_IP = '212.28.185.14';
-// The SD channel ships the Stardust client, whose stock swgemu_login.cfg points
-// at the Stardust project's own server. Play retargets it at Ghosts-SD, the same
-// login the Pre-CU client uses.
-const SD_LOGIN_HOST = '169.58.32.19';
-const SD_LOGIN_PORT = 44453;
+// The NGE client ships configured for another project's login server, and the
+// dormant SD (Stardust) profile points at the Stardust project's own server.
+// Play retargets both at Ghosts, the same login the Pre-CU client uses.
+const GHOSTS_LOGIN_HOST = '169.58.32.19';
+const GHOSTS_LOGIN_PORT = 44453;
 const SWGEmu_EXE_FILENAME = 'SWGEmu.exe';
 const SWGEmu_EXE_ALT_FILENAMES = ['SWGEmu.exe', 'SWGEmu.exe.patched', 'swgemu.exe'];
 const SWGEmu_EXE_SERVER_SRC = 'SWGEmu.exe.patched';
@@ -201,7 +202,7 @@ function fetchJsonManifest(url) {
 ipcMain.handle('load-required-files', async (event, version = 'precu') => {
   return new Promise((resolve, reject) => {
     const baseUrl = (version === 'eif' || version === 'stardust') ? SD_BASE_URL
-      : (version === 'nge' ? CU_BASE_URL : PRECU_BASE_URL);
+      : (version === 'nge' ? NGE_BASE_URL : PRECU_BASE_URL);
     const url = baseUrl + 'required-files.json';
     console.log(`Loading ${version.toUpperCase()} files from: ${url}`);
 
@@ -515,17 +516,18 @@ function appendLauncherDiagnostic(message) {
 // ------------------------------
 // Server login configuration
 // ------------------------------
-// The PRE-CU Test Center profile retargets its login server, and the SD profile
-// does too: the Stardust client ships configured for the Stardust project's own
-// server, not Ghosts-SD. PRE-CU retains its existing login settings.
+// The PRE-CU Test Center profile retargets its login server, and the NGE profile
+// does too: the NGE client ships configured for another project's login server.
+// PRE-CU keeps its login settings; the dormant SD profile is kept too.
 ipcMain.handle('configure-server-login', async (event, { version = 'precu', dir } = {}) => {
   try {
     const isTestCenter = version === 'precu-testcenter';
+    const isHybrid = version === 'nge';
     const isSd = version === 'eif' || version === 'stardust';
-    if (!isTestCenter && !isSd) return { success: true, changed: false };
+    if (!isTestCenter && !isHybrid && !isSd) return { success: true, changed: false };
 
-    const label = isSd ? 'SD' : 'PRE-CU Test Center';
-    const targetLoginIp = isSd ? SD_LOGIN_HOST : PRECU_TESTCENTER_LOGIN_IP;
+    const label = isTestCenter ? 'PRE-CU Test Center' : (isHybrid ? 'NGE' : 'SD');
+    const targetLoginIp = isTestCenter ? PRECU_TESTCENTER_LOGIN_IP : GHOSTS_LOGIN_HOST;
 
     if (!dir || typeof dir !== 'string') {
       return { success: false, error: `No ${label} installation directory selected.` };
@@ -567,12 +569,12 @@ ipcMain.handle('configure-server-login', async (event, { version = 'precu', dir 
       appendLine(`loginServerAddress0=${targetLoginIp}`);
     }
 
-    if (isSd) {
+    if (isHybrid || isSd) {
       const portPattern = /(^[ \t]*loginServerPort0[ \t]*=[ \t]*)([^\r\n;#]+)/mi;
       if (portPattern.test(content)) {
-        content = content.replace(portPattern, `$1${SD_LOGIN_PORT}`);
+        content = content.replace(portPattern, `$1${GHOSTS_LOGIN_PORT}`);
       } else {
-        appendLine(`loginServerPort0=${SD_LOGIN_PORT}`);
+        appendLine(`loginServerPort0=${GHOSTS_LOGIN_PORT}`);
       }
     }
 
@@ -596,8 +598,8 @@ ipcMain.handle('configure-server-login', async (event, { version = 'precu', dir 
 // ------------------------------
 // SD client executable
 // ------------------------------
-// The SD channel ships the Stardust client. Its game exe is SWGEmu.exe; the
-// other .exe files in the folder (the channel's own updater, the setup utility)
+// The dormant SD profile ships the Stardust client. Its game exe is SWGEmu.exe;
+// the other .exe files in the folder (the channel's own updater, the setup utility)
 // are not the game, and Play never starts them.
 const SD_CLIENT_EXE = 'swgemu.exe';
 
@@ -649,8 +651,8 @@ ipcMain.handle('check-installation', async (event, { version = 'precu', dir } = 
       };
     }
 
-    // Pre-CU channels run SWGEmu.exe; the legacy GiF profile (nge) still points
-    // at the NGE client, whose executable is SwgClient_r.exe.
+    // Pre-CU channels run SWGEmu.exe; the NGE channel (nge) runs the
+    // NGE client, whose executable is SwgClient_r.exe.
     const names = version === 'nge'
       ? ['SwgClient_r.exe', 'swgclient_r.exe', 'SWGCLIENT_R.exe']
       : ['SWGEmu.exe', 'swgemu.exe', 'SWGEMU.exe'];

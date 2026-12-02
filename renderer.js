@@ -153,9 +153,10 @@ window.addEventListener('DOMContentLoaded', () => {
 
       const savedVersion = await ipcRenderer.invoke('get-game-version');
       if (savedVersion) {
-        // Old profiles: the GiF channel (nge) and 2.2.25's separate Stardust
-        // channel both come back on the SD button.
-        const wanted = (savedVersion === 'nge' || savedVersion === 'stardust') ? 'eif' : savedVersion;
+        // Old profiles: 2.2.26/2.2.27 saved the Stardust SD channel. The SD
+        // galaxy is parked again and the hybrid is live, so those come back on
+        // the NGE button. An old 'nge' profile stays 'nge'.
+        const wanted = (savedVersion === 'eif' || savedVersion === 'stardust') ? 'nge' : savedVersion;
         const radio = gameVersionRadios.find(r => r.value === wanted);
         if (radio) radio.checked = true;
       }
@@ -195,15 +196,16 @@ window.addEventListener('DOMContentLoaded', () => {
   // Install Directory / Game Version
   // ------------------------------
   function versionLabel(version) {
-    // SD is the Stardust client; nge is the legacy GiF profile that migrates
-    // onto the same button.
-    if (version === 'nge' || version === 'eif' || version === 'stardust') return 'SD';
+    // nge is the live NGE client (modded for Evolve); eif/stardust are the dormant SD
+    // (Stardust) profile, kept so an old saved selection still resolves.
+    if (version === 'nge') return 'NGE';
+    if (version === 'eif' || version === 'stardust') return 'SD';
     return version === 'precu-testcenter' ? 'PRE-CU TEST CENTER' : 'PRE-CU';
   }
 
   function versionValidExe(version, lowerName) {
-    // The legacy GiF profile still points at the NGE client; the Pre-CU
-    // channels run SWGEmu.exe. SD never reaches this: it has no exe picker.
+    // The NGE channel runs the NGE client; the Pre-CU channels
+    // run SWGEmu.exe. SD never reaches this: it has no exe picker.
     if (version === 'nge') return lowerName === 'swgclient_r.exe';
     return lowerName === 'swgemu.exe';
   }
@@ -251,18 +253,18 @@ window.addEventListener('DOMContentLoaded', () => {
     try {
       const selectedDir = await ipcRenderer.invoke('select-directory');
       if (selectedDir) {
-        // The SD button now installs the Stardust client, but the old SD folder
-        // still holds the NGE client (SwgClient_r.exe + ILM tre files). The two
-        // clients must not share a folder, so stop before that becomes the target.
-        if (gameVersion === 'eif' && fs.existsSync(selectedDir)) {
-          // NGE (SwgClient_r.exe / ILM tress) and Pre-CU (SwgClientSetup_r.exe)
-          // folders must not be used as the Stardust client's target either.
-          const otherClient = ['SwgClient_r.exe', 'SwgClientSetup_r.exe', 'ILM_ui.tre']
+        // The NGE button installs the NGE client, but an old SD folder
+        // still holds the Stardust client and a Pre-CU folder holds its own exe.
+        // The clients must not share a folder, so stop before that is the target.
+        if (gameVersion === 'nge' && fs.existsSync(selectedDir)) {
+          // Stardust (SWGEmu.exe / StardustLauncher.exe) and Pre-CU
+          // (SWGEmu.exe / swgemu_live.cfg) must not become the NGE target.
+          const otherClient = ['SWGEmu.exe', 'StardustLauncher.exe', 'swgemu_live.cfg', 'precu_live.cfg']
             .some(name => fs.existsSync(path.join(selectedDir, name)));
           if (otherClient) {
             const proceed = confirm(
-              'This folder already contains another Ghosts client (NGE or Pre-CU).\n\n' +
-              'The SD channel now installs the Stardust client, and the two clients ' +
+              'This folder already contains another Ghosts client (Stardust or Pre-CU).\n\n' +
+              'The NGE channel installs the NGE client, and the two clients ' +
               'must not share a folder. Choose a new, empty folder instead.\n\n' +
               'Use this folder anyway?'
             );
@@ -423,7 +425,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
       // Both of these clients ship with someone else's login server configured;
       // Play points them at Ghosts before starting.
-      if (gameVersion === 'precu-testcenter' || gameVersion === 'eif') {
+      if (gameVersion === 'precu-testcenter' || gameVersion === 'nge') {
         updateStatus(`Configuring ${versionLabel(gameVersion)} login server...`);
         const loginResult = await ipcRenderer.invoke('configure-server-login', {
           version: gameVersion,
@@ -597,8 +599,9 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   function versionFileUrl(version) {
-    if (version === 'nge') return 'https://swg-ghosts.online/tre/cu/';
-    // The SD button ships the Stardust client.
+    // The NGE channel serves the NGE client feed (/tre/nge).
+    if (version === 'nge') return 'https://swg-ghosts.online/tre/nge/';
+    // The dormant SD profile ships the Stardust client.
     if (version === 'eif' || version === 'stardust') return 'https://swg-ghosts.online/tre/stardust/';
     return 'https://swg-ghosts.online/tre/';
   }
@@ -609,9 +612,9 @@ window.addEventListener('DOMContentLoaded', () => {
 
     const normalFiles = selectedFiles.filter(file => !isSharedUiFile(file));
 
-    // Shared UI/scaling files are hosted in the shared /tre/ tree. Only the
-    // legacy 'nge' value borrows them: the SD (Stardust) channel ships its own
-    // complete ui/ tree, so pulling the shared one would overwrite it.
+    // Shared UI/scaling files are hosted in the shared /tre/ tree. The NGE
+    // channel borrows them; the dormant SD (Stardust) profile ships its
+    // own complete ui/ tree, so pulling the shared one would overwrite it.
     const sharedFiles = gameVersion === 'nge'
       ? await ipcRenderer.invoke('load-required-files', 'precu')
       : selectedFiles;
