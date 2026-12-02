@@ -18,7 +18,7 @@ window.addEventListener('DOMContentLoaded', () => {
   const gameVersionRadios = Array.from(document.querySelectorAll('input[name="game-version"]'));
   function selectedGameVersion() {
     const checked = gameVersionRadios.find(r => r.checked);
-    return checked ? checked.value : 'precu';
+    return checked ? checked.value : 'nge';
   }
   const currentVersionElement = document.getElementById('current-version');
   const settingsButton = document.getElementById('settings-button');
@@ -50,7 +50,7 @@ window.addEventListener('DOMContentLoaded', () => {
   let isScanning = false;
   let isPaused = false;
   let installDir = null;
-  let gameVersion = 'precu';
+  let gameVersion = 'nge';
   let lastDownloadUpdate = Date.now();
   let lastDownloadBytes = 0;
 
@@ -154,7 +154,7 @@ window.addEventListener('DOMContentLoaded', () => {
       const savedVersion = await ipcRenderer.invoke('get-game-version');
       if (savedVersion) {
         // Old profiles: 2.2.26/2.2.27 saved the Stardust SD channel. The SD
-        // galaxy is parked again and the hybrid is live, so those come back on
+        // galaxy is parked and the NGE galaxy is live, so those come back on
         // the NGE button. An old 'nge' profile stays 'nge'.
         const wanted = (savedVersion === 'eif' || savedVersion === 'stardust') ? 'nge' : savedVersion;
         const radio = gameVersionRadios.find(r => r.value === wanted);
