@@ -26,6 +26,7 @@
 
 const { spawnSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -57,6 +58,30 @@ function readJson(file) {
 
 const pkg = readJson(path.join(ROOT, 'package.json'));
 const outDir = path.join(ROOT, (pkg.build && pkg.build.directories && pkg.build.directories.output) || 'dist');
+
+// notarytool takes the App Store Connect key as a file path (--key <path>), but
+// the secret is usually stored as the .p8 contents. Write those to a private
+// temp file and point electron-builder at it; a value that already is a path is
+// left alone.
+let appleApiKeyFile = null;
+function prepareAppleApiKey(env) {
+  const value = env.APPLE_API_KEY;
+  if (!value || !value.includes('BEGIN PRIVATE KEY')) return;
+  const file = path.join(os.tmpdir(), `ghosts-authkey-${process.pid}.p8`);
+  fs.writeFileSync(file, value.endsWith('\n') ? value : `${value}\n`, { mode: 0o600 });
+  env.APPLE_API_KEY = file;
+  appleApiKeyFile = file;
+}
+function cleanupAppleApiKey() {
+  if (!appleApiKeyFile) return;
+  try { fs.unlinkSync(appleApiKeyFile); } catch (_) {}
+  appleApiKeyFile = null;
+}
+process.on('exit', cleanupAppleApiKey);
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => { cleanupAppleApiKey(); process.exit(1); });
+}
+prepareAppleApiKey(process.env);
 
 // --- credentials -----------------------------------------------------------
 
@@ -162,7 +187,9 @@ const builderBin = path.join(
   '.bin',
   process.platform === 'win32' ? 'electron-builder.cmd' : 'electron-builder'
 );
-const builderArgs = ['--mac', 'zip'].concat(archArgs);
+// --publish never: a tag build must not upload to the site feed behind the
+// release workflow's back. Publishing stays an explicit, separate step.
+const builderArgs = ['--mac', 'zip', '--publish', 'never'].concat(archArgs);
 
 if (dryRun) {
   console.log(`\nbuild-mac: would run ${path.relative(ROOT, builderBin)} ${builderArgs.join(' ')}`);

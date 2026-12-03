@@ -1,7 +1,7 @@
 // main.js - SWG Ghosts Launcher
 // 1920x1080 design, DPI/Zoom lock, sane sizing, F11 fullscreen toggle, window control IPC
 
-const { app, BrowserWindow, ipcMain, dialog, shell, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, screen, safeStorage } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
@@ -12,6 +12,8 @@ const { downloadFileFromUrl, HTTP_HEADERS } = require('./download');
 const { ensureOptionsCfg, primaryDisplaySize } = require('./machine-state');
 const { createUpdaterController, getInstallerPath } = require('./updater');
 const { startRelaunchWatcher } = require('./relaunch');
+const { createLoginSession } = require('./login');
+const { GAME_VERSION_VALUES } = require('./channels');
 
 // ---- DPI / scaling hard-fix (must be set BEFORE app ready) ----
 app.commandLine.appendSwitch('high-dpi-support', '1');
@@ -36,17 +38,25 @@ let mainWindow;
 
 // Keep ONE source of truth for your patch base
 const PRECU_BASE_URL = 'https://swg-ghosts.online/tre/';
-// NGE channel: the NGE client modded for Evolve (SwgClient_r.exe + its TREs).
-const NGE_BASE_URL = 'https://swg-ghosts.online/tre/nge/';
 // SD channel ('eif' is the historical settings id): the Stardust client, with
 // its own tree under /tre/stardust/, install folder and executable set.
 const SD_BASE_URL = 'https://swg-ghosts.online/tre/stardust/';
 const PRECU_TESTCENTER_LOGIN_IP = '212.28.185.14';
-// The NGE client ships configured for another project's login server, and the
-// dormant SD (Stardust) profile points at the Stardust project's own server.
-// Play retargets both at Ghosts, the same login the Pre-CU client uses.
-const GHOSTS_LOGIN_HOST = '169.58.32.19';
+const GHOSTS_LIVE_LOGIN_HOST = 'login.swg-ghosts.online';
 const GHOSTS_LOGIN_PORT = 44453;
+// The channels the launcher offers, and the only ones the saved login applies
+// to: the Pre-CU client and its Test Center both accept a session token.
+const ACCOUNT_VERSIONS = new Set(GAME_VERSION_VALUES);
+// Install folders can also be saved for the dormant SD profile. Any other
+// version (a stale channel call, for example) is rejected rather than aliased
+// to the Pre-CU folder.
+const INSTALL_DIR_VERSIONS = new Set(['precu', 'precu-testcenter', 'eif', 'stardust']);
+const LOGIN_ENDPOINTS = {
+  precu: { host: GHOSTS_LIVE_LOGIN_HOST, port: GHOSTS_LOGIN_PORT },
+  'precu-testcenter': { host: PRECU_TESTCENTER_LOGIN_IP, port: GHOSTS_LOGIN_PORT }
+};
+const LOGIN_TIMEOUT_MS = 10000;
+const LOGIN_ACCOUNT_VERSION = 1;
 const SWGEmu_EXE_FILENAME = 'SWGEmu.exe';
 const SWGEmu_EXE_ALT_FILENAMES = ['SWGEmu.exe', 'SWGEmu.exe.patched', 'swgemu.exe'];
 const SWGEmu_EXE_SERVER_SRC = 'SWGEmu.exe.patched';
@@ -201,8 +211,7 @@ function fetchJsonManifest(url) {
 // ------------------------------
 ipcMain.handle('load-required-files', async (event, version = 'precu') => {
   return new Promise((resolve, reject) => {
-    const baseUrl = (version === 'eif' || version === 'stardust') ? SD_BASE_URL
-      : (version === 'nge' ? NGE_BASE_URL : PRECU_BASE_URL);
+    const baseUrl = (version === 'eif' || version === 'stardust') ? SD_BASE_URL : PRECU_BASE_URL;
     const url = baseUrl + 'required-files.json';
     console.log(`Loading ${version.toUpperCase()} files from: ${url}`);
 
@@ -516,18 +525,10 @@ function appendLauncherDiagnostic(message) {
 // ------------------------------
 // Server login configuration
 // ------------------------------
-// The PRE-CU Test Center profile retargets its login server, and the NGE profile
-// does too: the NGE client ships configured for another project's login server.
-// PRE-CU keeps its login settings; the dormant SD profile is kept too.
-ipcMain.handle('configure-server-login', async (event, { version = 'precu', dir } = {}) => {
+// Only the PRE-CU Test Center profile needs its login server retargeted.
+function configureServerLogin(dir) {
   try {
-    const isTestCenter = version === 'precu-testcenter';
-    const isHybrid = version === 'nge';
-    const isSd = version === 'eif' || version === 'stardust';
-    if (!isTestCenter && !isHybrid && !isSd) return { success: true, changed: false };
-
-    const label = isTestCenter ? 'PRE-CU Test Center' : (isHybrid ? 'NGE' : 'SD');
-    const targetLoginIp = isTestCenter ? PRECU_TESTCENTER_LOGIN_IP : GHOSTS_LOGIN_HOST;
+    const label = 'PRE-CU Test Center';
 
     if (!dir || typeof dir !== 'string') {
       return { success: false, error: `No ${label} installation directory selected.` };
@@ -564,18 +565,9 @@ ipcMain.handle('configure-server-login', async (event, { version = 'precu', dir 
     };
 
     if (addressPattern.test(content)) {
-      content = content.replace(addressPattern, `$1${targetLoginIp}`);
+      content = content.replace(addressPattern, `$1${PRECU_TESTCENTER_LOGIN_IP}`);
     } else {
-      appendLine(`loginServerAddress0=${targetLoginIp}`);
-    }
-
-    if (isHybrid || isSd) {
-      const portPattern = /(^[ \t]*loginServerPort0[ \t]*=[ \t]*)([^\r\n;#]+)/mi;
-      if (portPattern.test(content)) {
-        content = content.replace(portPattern, `$1${GHOSTS_LOGIN_PORT}`);
-      } else {
-        appendLine(`loginServerPort0=${GHOSTS_LOGIN_PORT}`);
-      }
+      appendLine(`loginServerAddress0=${PRECU_TESTCENTER_LOGIN_IP}`);
     }
 
     if (content !== before) {
@@ -589,10 +581,236 @@ ipcMain.handle('configure-server-login', async (event, { version = 'precu', dir 
       }
     }
 
-    return { success: true, changed: content !== before, path: loginPath, loginIp: targetLoginIp };
+    return { success: true, changed: content !== before, path: loginPath, loginIp: PRECU_TESTCENTER_LOGIN_IP };
   } catch (error) {
     return { success: false, error: error.message };
   }
+}
+
+ipcMain.handle('configure-server-login', async (event, { version = 'precu', dir } = {}) => {
+  if (version !== 'precu-testcenter') return { success: true, changed: false };
+  return configureServerLogin(dir);
+});
+
+// ------------------------------
+// Saved Ghosts login
+// ------------------------------
+
+function getLoginEndpoint(version) {
+  return LOGIN_ENDPOINTS[version] || LOGIN_ENDPOINTS.precu;
+}
+
+function getAccountPath() {
+  return path.join(app.getPath('userData'), 'account.json');
+}
+
+function readAccountFile() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(getAccountPath(), 'utf8'));
+    if (!parsed || parsed.version !== LOGIN_ACCOUNT_VERSION ||
+        typeof parsed.username !== 'string' || typeof parsed.protectedPassword !== 'string') {
+      return null;
+    }
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function describeLoginError(error) {
+  const message = String((error && error.message) || error || '');
+  if (message.startsWith('LOGIN_REJECTED:')) {
+    const detail = message.split(':').slice(2).join(':').trim();
+    if (detail) return detail.length > 240 ? `${detail.slice(0, 237)}...` : detail;
+    return 'The username or password was rejected.';
+  }
+  if (message === 'LOGIN_SERVER_TIMEOUT' || message === 'LOGIN_SERVER_UNAVAILABLE' ||
+      message === 'LOGIN_HANDSHAKE_INVALID' || message === 'LOGIN_RESPONSE_MALFORMED') {
+    return 'Could not reach the Ghosts login server. Check your connection and try again.';
+  }
+  if (message === 'LOGIN_SECURE_STORAGE_UNAVAILABLE') {
+    return 'System credential protection is unavailable, so the login cannot be saved.';
+  }
+  return 'Sign-in failed. Please try again.';
+}
+
+function loginInputError(error) {
+  const message = String((error && error.message) || error || '');
+  return /^[A-Z][A-Z0-9_]*/.test(message) ? describeLoginError(error) : message;
+}
+
+function validateLoginInput(username, password) {
+  const user = String(username == null ? '' : username).trim();
+  const pass = String(password == null ? '' : password);
+  if (!user || user.length > 64 || /[\r\n\0"]/.test(user)) {
+    throw new Error('Enter a valid username.');
+  }
+  if (!pass || pass.length > 128 || /[\r\n\0"]/.test(pass)) {
+    throw new Error('Enter a valid password.');
+  }
+  return { username: user, password: pass };
+}
+
+function getUnlockedAccount() {
+  const saved = readAccountFile();
+  if (!saved) return null;
+  if (!safeStorage.isEncryptionAvailable()) {
+    return {
+      username: saved.username,
+      password: '',
+      error: 'Saved login cannot be unlocked because system credential protection is unavailable. Sign in again.'
+    };
+  }
+  try {
+    return {
+      username: saved.username,
+      password: safeStorage.decryptString(Buffer.from(saved.protectedPassword, 'base64'))
+    };
+  } catch (_) {
+    return {
+      username: saved.username,
+      password: '',
+      error: 'Your saved login could not be unlocked. Sign in again.'
+    };
+  }
+}
+
+function selectedStorageBackend() {
+  try {
+    if (typeof safeStorage.getSelectedStorageBackend === 'function') return safeStorage.getSelectedStorageBackend();
+  } catch (_) {}
+  return null;
+}
+
+// Electron uses the OS credential store: DPAPI on Windows, Keychain on macOS,
+// libsecret/kwallet on Linux. A Linux machine with no keyring falls back to a
+// hard-coded key, which is obfuscation rather than protection - say so instead
+// of implying the saved password is guarded the way it is on the other systems.
+function credentialProtectionNote(platform = process.platform, backend = selectedStorageBackend()) {
+  if (platform !== 'linux' || backend !== 'basic_text') return null;
+  return 'No system keyring was found, so the saved login is only lightly protected on this machine.';
+}
+
+function accountSnapshot() {
+  const account = getUnlockedAccount();
+  if (!account) return { signedIn: false };
+  if (account.error) return { signedIn: false, username: account.username, error: account.error };
+  const protectionNote = credentialProtectionNote();
+  return protectionNote
+    ? { signedIn: true, username: account.username, protectionNote }
+    : { signedIn: true, username: account.username };
+}
+
+function loadAccountPassword() {
+  return getUnlockedAccount();
+}
+
+function writeAccountFile(username, password) {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('LOGIN_SECURE_STORAGE_UNAVAILABLE');
+  const document = {
+    version: LOGIN_ACCOUNT_VERSION,
+    username,
+    protectedPassword: safeStorage.encryptString(password).toString('base64'),
+    savedAt: new Date().toISOString()
+  };
+  const file = getAccountPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify(document, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(temp, file);
+  } finally {
+    try { if (fs.existsSync(temp)) fs.unlinkSync(temp); } catch (_) {}
+  }
+}
+
+function removeAccountFile() {
+  try { fs.rmSync(getAccountPath(), { force: true }); } catch (_) {}
+}
+
+function buildLoginArguments(endpoint, username, sessionId) {
+  const args = [
+    '--',
+    '-s', 'ClientGame',
+    `loginServerAddress0=${endpoint.host}`,
+    `loginServerPort0=${endpoint.port}`,
+    `loginClientID=${username}`
+  ];
+  args.push('-s', 'Station', 'subscriptionFeatures=1', 'gameFeatures=65535');
+  if (sessionId) {
+    if (!/^[\x21-\x7e]+$/.test(sessionId)) throw new Error('LOGIN_TOKEN_MALFORMED');
+    args.push(`sessionId=${sessionId}`);
+  }
+  args.push('-s', 'SwgClient', 'allowMultipleInstances=true');
+  return args;
+}
+
+async function createLoginSessionForVersion(version, username, password) {
+  const endpoint = getLoginEndpoint(version);
+  const session = await createLoginSession(`${endpoint.host}:${endpoint.port}`, username, password, LOGIN_TIMEOUT_MS);
+  return { session, endpoint };
+}
+
+async function buildLaunchLogin(version) {
+  if (!ACCOUNT_VERSIONS.has(version)) return { args: [], autoLogin: false, warning: null };
+
+  const account = loadAccountPassword();
+  if (!account) return { args: [], autoLogin: false, warning: null };
+  if (account.error) return { args: [], autoLogin: false, warning: account.error };
+
+  try {
+    const { session, endpoint } = await createLoginSessionForVersion(version, account.username, account.password);
+    account.password = '';
+    return {
+      args: buildLoginArguments(endpoint, account.username, session.sessionId),
+      autoLogin: true,
+      warning: null
+    };
+  } catch (error) {
+    account.password = '';
+    const endpoint = getLoginEndpoint(version);
+    return {
+      args: buildLoginArguments(endpoint, account.username, null),
+      autoLogin: false,
+      warning: `Auto-login failed: ${describeLoginError(error)} The game will ask you to sign in.`
+    };
+  }
+}
+
+ipcMain.handle('get-account', () => accountSnapshot());
+
+ipcMain.handle('login-account', async (event, { username, password, version } = {}) => {
+  if (version !== undefined && !ACCOUNT_VERSIONS.has(version)) {
+    return { success: false, error: 'That game version is not available. Choose Pre-CU or Pre-CU Test Center.' };
+  }
+
+  let input;
+  try {
+    input = validateLoginInput(username, password);
+  } catch (error) {
+    return { success: false, error: loginInputError(error) };
+  }
+
+  try {
+    const selectedVersion = version || 'precu';
+    let passwordToSave = input.password;
+    await createLoginSessionForVersion(selectedVersion, input.username, passwordToSave);
+    input.password = '';
+    writeAccountFile(input.username, passwordToSave);
+    passwordToSave = '';
+    return { success: true, username: input.username };
+  } catch (error) {
+    input.password = '';
+    return { success: false, error: loginInputError(error) };
+  }
+});
+
+ipcMain.handle('remove-account', () => {
+  removeAccountFile();
+  if (fs.existsSync(getAccountPath())) {
+    return { success: false, signedIn: true, error: 'Could not remove the saved login.' };
+  }
+  return { success: true, signedIn: false };
 });
 
 // ------------------------------
@@ -651,11 +869,8 @@ ipcMain.handle('check-installation', async (event, { version = 'precu', dir } = 
       };
     }
 
-    // Pre-CU channels run SWGEmu.exe; the NGE channel (nge) runs the
-    // NGE client, whose executable is SwgClient_r.exe.
-    const names = version === 'nge'
-      ? ['SwgClient_r.exe', 'swgclient_r.exe', 'SWGCLIENT_R.exe']
-      : ['SWGEmu.exe', 'swgemu.exe', 'SWGEMU.exe'];
+    // Both Pre-CU channels run SWGEmu.exe.
+    const names = ['SWGEmu.exe', 'swgemu.exe', 'SWGEMU.exe'];
 
     const wanted = new Set(names.map(n => n.toLowerCase()));
     const skipDirs = new Set([
@@ -711,7 +926,7 @@ ipcMain.handle('check-installation', async (event, { version = 'precu', dir } = 
       }
     }
 
-    const expected = version === 'nge' ? 'SwgClient_r.exe' : 'SWGEmu.exe';
+    const expected = 'SWGEmu.exe';
     return {
       ok: !!exePath,
       version,
@@ -893,7 +1108,46 @@ function focusGameWindow(pid, log) {
 
 // Launch game
 // ------------------------------
-function launchExecutable(exePath) {
+// The game client is a Windows executable. On Linux and macOS the only way to
+// start it is Wine (or CrossOver's Wine bundle); find one instead of handing the
+// player a raw ENOEXEC. Probed once per launcher run and cached.
+let cachedWineBinary;
+function findWineBinary() {
+  if (process.platform === 'win32') return null;
+  if (cachedWineBinary !== undefined) return cachedWineBinary;
+  cachedWineBinary = null;
+
+  const candidates = [];
+  if (process.env.GHOSTS_WINE) candidates.push(process.env.GHOSTS_WINE);
+  if (process.platform === 'darwin') {
+    candidates.push(
+      'wine64',
+      'wine',
+      '/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine',
+      '/Applications/Whisky.app/Contents/Resources/wine/bin/wine64'
+    );
+  } else {
+    candidates.push('wine', 'wine64');
+  }
+
+  const { spawnSync } = require('child_process');
+  for (const candidate of candidates) {
+    try {
+      // A missing binary fails immediately with ENOENT; the timeout only bounds
+      // a Wine that exists but cannot start.
+      const probe = spawnSync(candidate, ['--version'], { stdio: 'ignore', timeout: 3000 });
+      if (probe.status === 0) {
+        cachedWineBinary = candidate;
+        return cachedWineBinary;
+      }
+    } catch (_) {}
+  }
+  return cachedWineBinary;
+}
+
+function launchExecutable(exePath, extraArgs = []) {
+  const args = Array.isArray(extraArgs) ? extraArgs.map(value => String(value)) : [];
+  const isWindows = process.platform === 'win32';
   return new Promise((resolve, reject) => {
     if (!exePath || typeof exePath !== 'string') {
       reject(new Error('Invalid executable path'));
@@ -927,10 +1181,27 @@ function launchExecutable(exePath) {
       try { appendLauncherDiagnostic(msg); } catch (_) {}
     };
 
+    // The game client is a Windows program. On Linux and macOS the launcher can
+    // only start it through Wine or CrossOver, which it does not drive itself,
+    // so say that plainly instead of reporting a Windows error there.
+    const startError = (detail) => {
+      if (isWindows) return new Error(`Windows could not start ${exeName}: ${detail}`);
+      return new Error(
+        `Could not start ${exeName} on ${process.platform}: ${detail}. ` +
+        'The game client is a Windows program; install Wine or CrossOver to run it here.'
+      );
+    };
+
+    // Only a Windows executable needs Wine; a native wrapper starts directly.
+    const wineBinary = !isWindows && /\.exe$/i.test(exeName) ? findWineBinary() : null;
+
     const startWithPowerShell = () => {
+      const argumentList = args.length
+        ? ` -ArgumentList @(${args.map(value => `'${value.replace(/'/g, "''")}'`).join(',')})`
+        : '';
       const psCommand =
         `$p = Start-Process -FilePath '${resolvedExe.replace(/'/g, "''")}' ` +
-        `-WorkingDirectory '${exeDir.replace(/'/g, "''")}' -PassThru; ` +
+        `-WorkingDirectory '${exeDir.replace(/'/g, "''")}'${argumentList} -PassThru; ` +
         `Write-Output $p.Id`;
 
       const ps = spawn('powershell.exe', [
@@ -951,7 +1222,7 @@ function launchExecutable(exePath) {
 
       ps.once('error', err => {
         log(`PowerShell fallback error: ${err.code || ''} ${err.message || err}`);
-        reject(new Error(`Windows could not start ${exeName}: ${err.message}`));
+        reject(startError(err.message));
       });
 
       ps.once('close', code => {
@@ -964,12 +1235,13 @@ function launchExecutable(exePath) {
             pid,
             executable: resolvedExe,
             method: 'Start-Process',
+            argsApplied: true,
             message: `${exeName} launched successfully`
           });
         } else {
           const detail = stderr.trim() || stdout.trim() || `exit code ${code}`;
           log(`Start-Process failed: ${detail}`);
-          reject(new Error(`Windows could not start ${exeName}: ${detail}`));
+          reject(startError(detail));
         }
       });
     };
@@ -978,6 +1250,12 @@ function launchExecutable(exePath) {
     // never inherits the launcher's elevation. Used only when the launcher
     // itself is elevated; otherwise we spawn the client directly.
     const startDeElevated = () => {
+      if (args.length) {
+        // explorer.exe accepts the executable but not its command line. Never
+        // give up the de-elevation guarantee just to pass a session token; the
+        // client will show its own login screen instead.
+        log('Launcher is elevated: explorer.exe cannot receive the saved-login arguments; the client will ask you to sign in');
+      }
       const child = spawn('explorer.exe', [resolvedExe], {
         detached: true,
         stdio: 'ignore',
@@ -993,6 +1271,7 @@ function launchExecutable(exePath) {
           executable: resolvedExe,
           deElevated: true,
           method: 'explorer (de-elevated)',
+          argsApplied: args.length === 0,
           message: `${exeName} launched as your normal user, not as administrator`
         });
       });
@@ -1010,7 +1289,35 @@ function launchExecutable(exePath) {
         return;
       }
 
-      const child = spawn(resolvedExe, [], {
+      if (wineBinary) {
+        const child = spawn(wineBinary, [resolvedExe, ...args], {
+          cwd: exeDir,
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false
+        });
+
+        child.once('spawn', () => {
+          log(`Started ${exeName} through ${wineBinary}; PID=${child.pid}`);
+          try { child.unref(); } catch (_) {}
+          resolve({
+            success: true,
+            pid: child.pid,
+            executable: resolvedExe,
+            method: `wine (${wineBinary})`,
+            argsApplied: true,
+            message: `${exeName} launched through Wine`
+          });
+        });
+
+        child.once('error', err => {
+          log(`Wine launch failed: ${err.code || ''} ${err.message || err}`);
+          reject(startError(`Wine could not start it (${err.message})`));
+        });
+        return;
+      }
+
+      const child = spawn(resolvedExe, args, {
         cwd: exeDir,
         detached: true,
         stdio: 'ignore',
@@ -1026,31 +1333,35 @@ function launchExecutable(exePath) {
           success: true,
           pid: child.pid,
           executable: resolvedExe,
-          method: 'CreateProcess',
+          method: isWindows ? 'CreateProcess' : 'spawn',
+          argsApplied: true,
           message: `${exeName} launched successfully`
         });
       });
 
       child.once('error', err => {
-        log(`Direct CreateProcess failed: ${err.code || ''} ${err.message || err}`);
-        if (err.code === 'EACCES' || err.code === 'EPERM') {
+        log(`Direct launch failed: ${err.code || ''} ${err.message || err}`);
+        if (isWindows && (err.code === 'EACCES' || err.code === 'EPERM')) {
           // Retry through the shell first: it starts the client as the logged-on
           // user, so a rights problem is never "solved" by handing the client
           // administrator access.
           log('Retrying through explorer.exe as the logged-on user');
           startDeElevated();
         } else {
-          reject(new Error(`Windows could not start ${exeName}: ${err.message}`));
+          reject(startError(err.message));
         }
       });
     } catch (err) {
       log(`Direct launch exception: ${err.message}`);
-      startDeElevated();
+      // explorer.exe and PowerShell only exist on Windows; elsewhere the error
+      // above is the honest answer (no Wine/CrossOver launch is attempted).
+      if (isWindows) startDeElevated();
+      else reject(startError(err.message));
     }
   });
 }
 
-ipcMain.handle('launch-game', (event, exePath, installDir) => {
+ipcMain.handle('launch-game', async (event, exePath, installDir, version = 'precu') => {
   // Stale-cache protection before every launch — see clearStaleClientCache().
   try {
     const cleared = clearStaleClientCache(installDir, exePath);
@@ -1079,7 +1390,32 @@ ipcMain.handle('launch-game', (event, exePath, installDir) => {
       } catch (_) {}
     }
   }
-  return launchExecutable(exePath);
+
+  let login = { args: [], autoLogin: false, warning: null };
+  const selectedVersion = ACCOUNT_VERSIONS.has(version) ? version : 'precu';
+  if (ACCOUNT_VERSIONS.has(version)) {
+    try {
+      login = await buildLaunchLogin(selectedVersion);
+    } catch (error) {
+      login = {
+        args: [],
+        autoLogin: false,
+        warning: `Auto-login failed: ${describeLoginError(error)} The game will ask you to sign in.`
+      };
+    }
+  }
+
+  const result = await launchExecutable(exePath, login.args);
+  let autoLogin = login.autoLogin;
+  let loginWarning = login.warning;
+  // A de-elevated launch through explorer.exe cannot carry arguments at all, so
+  // neither the token nor the prefilled username reaches the client. Say that
+  // instead of leaving a message that claims either was delivered.
+  if (result.argsApplied === false && login.args.length) {
+    autoLogin = false;
+    loginWarning = 'The launcher is running elevated, so the game cannot receive the saved login. It will ask you to sign in.';
+  }
+  return { ...result, autoLogin, loginWarning };
 });
 
 // Called by the renderer once a scan finishes, so a fresh install has a working
@@ -1113,7 +1449,7 @@ const CLIENT_SETUP_NAMES = [
   'SwgClientSetup.exe', 'SWGClientSetup.exe'
 ];
 // Pre-CU builds keep the client's setup dialog next to SWGEmu.exe as
-// swgemu_setup.exe; it is the fallback when the NGE setup tool is absent.
+// swgemu_setup.exe.
 const GIF_SETUP_NAMES = [
   'swgemu_setup.exe', 'SWGEmu_Setup.exe', 'SWGEmuSetup.exe'
 ];
@@ -1129,8 +1465,7 @@ ipcMain.handle('launch-client-setup', async (event, { dir, version = 'precu' } =
       return { success: false, error: `Installation directory does not exist: ${rootDir}` };
     }
 
-    // The NGE-HYBRID client's own setup utility is SwgClientSetup_r.exe; the
-    // Pre-CU client uses swgemu_setup.exe, so that stays as the fallback.
+    // The Pre-CU client uses swgemu_setup.exe, so that stays as the fallback.
     const setupNames = [...CLIENT_SETUP_NAMES, ...GIF_SETUP_NAMES];
     const wanted = new Set(setupNames.map(n => n.toLowerCase()));
     const skipDirs = new Set(['node_modules', '.git', 'logs', 'cache', 'caches', 'gpuCache', 'crashpad', 'crashes']);
@@ -1205,17 +1540,15 @@ ipcMain.handle('get-settings', () => {
 });
 
 ipcMain.handle('save-install-dir', (event, { version = 'precu', dir }) => {
+  if (!INSTALL_DIR_VERSIONS.has(version)) return false;
   const settingsPath = getSettingsPath();
   const settings = fs.existsSync(settingsPath)
     ? JSON.parse(fs.readFileSync(settingsPath, 'utf8'))
     : {};
 
   if (version === 'eif' || version === 'stardust') {
-    // The SD button now ships the Stardust client. A fresh key keeps the old
-    // NGE Ghosts-SD folder from being used as its download target.
+    // The dormant SD profile keeps its own install folder.
     settings.sdInstallDir = dir;
-  } else if (version === 'nge') {
-    settings.ngeInstallDir = dir;
   } else if (version === 'precu-testcenter') {
     settings.precuTestCenterInstallDir = dir;
   } else {
@@ -1227,40 +1560,15 @@ ipcMain.handle('save-install-dir', (event, { version = 'precu', dir }) => {
 });
 
 ipcMain.handle('get-install-dir', (event, version = 'precu') => {
+  if (!INSTALL_DIR_VERSIONS.has(version)) return null;
   const settingsPath = getSettingsPath();
   if (!fs.existsSync(settingsPath)) return null;
 
   try {
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
   if (version === 'eif' || version === 'stardust') {
-    // Carry a 2.2.25 Stardust folder over, but never fall back to the old SD
-    // (NGE) folder: the two clients must not share a directory.
+    // Carry a 2.2.25 Stardust folder over; the dormant SD profile has its own key.
     return settings.sdInstallDir || settings.stardustInstallDir || null;
-  }
-  if (version === 'nge') {
-    // 2.2.28/2.2.29 renamed the old SD profile to NGE, so a profile saved before
-    // the rename has no ngeInstallDir and keeps its NGE folder under
-    // eifInstallDir. Migrate that once, here - and only when the folder really is
-    // the NGE client (it ships ILM_ui.tre and SwgClient_r.exe) rather than a
-    // Stardust install. A stored ngeInstallDir is never second-guessed: it may be
-    // a folder the player has just picked, and an empty new target must win.
-    if (!settings.ngeInstallDir && settings.eifInstallDir) {
-      const legacy = settings.eifInstallDir;
-      const looksNge = (() => {
-        try {
-          return fs.existsSync(path.join(legacy, 'ILM_ui.tre')) &&
-            fs.existsSync(path.join(legacy, 'SwgClient_r.exe')) &&
-            !fs.existsSync(path.join(legacy, 'StardustLauncher.exe'));
-        } catch (_) {
-          return false;
-        }
-      })();
-      if (looksNge) {
-        settings.ngeInstallDir = legacy;
-        try { fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2)); } catch (_) {}
-      }
-    }
-    return settings.ngeInstallDir || null;
   }
   if (version === 'precu-testcenter') return settings.precuTestCenterInstallDir || null;
   return settings.precuInstallDir || null;
@@ -1269,21 +1577,6 @@ ipcMain.handle('get-install-dir', (event, version = 'precu') => {
   }
 });
 
-ipcMain.handle('get-legacy-sd-dir', () => {
-  // 2.2.24's SD channel installed the NGE client. When no Stardust-era SD folder
-  // is set yet, hand the renderer the old path so it can say that install was
-  // left untouched instead of silently forgetting it.
-  try {
-    const settingsPath = getSettingsPath();
-    if (!fs.existsSync(settingsPath)) return null;
-    const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    if (settings.sdInstallDir || settings.stardustInstallDir) return null;
-    const legacy = settings.eifInstallDir;
-    return legacy && fs.existsSync(legacy) ? legacy : null;
-  } catch (_) {
-    return null;
-  }
-});
 ipcMain.handle('save-game-version', (event, version) => {
   const settingsPath = getSettingsPath();
   const settings = fs.existsSync(settingsPath)

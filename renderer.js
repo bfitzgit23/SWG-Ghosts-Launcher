@@ -3,6 +3,7 @@
 const { ipcRenderer } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const { resolveSavedGameVersion } = require('./channels');
 
 window.addEventListener('DOMContentLoaded', () => {
   // DOM Elements
@@ -18,7 +19,7 @@ window.addEventListener('DOMContentLoaded', () => {
   const gameVersionRadios = Array.from(document.querySelectorAll('input[name="game-version"]'));
   function selectedGameVersion() {
     const checked = gameVersionRadios.find(r => r.checked);
-    return checked ? checked.value : 'nge';
+    return checked ? checked.value : 'precu';
   }
   const currentVersionElement = document.getElementById('current-version');
   const settingsButton = document.getElementById('settings-button');
@@ -27,6 +28,15 @@ window.addEventListener('DOMContentLoaded', () => {
   const clearCacheButton = document.getElementById('clear-cache');
   const viewLogsButton = document.getElementById('view-logs');
   const donateButton = document.getElementById('donate-button');
+  const accountForm = document.getElementById('account-form');
+  const accountSaved = document.getElementById('account-saved');
+  const accountName = document.getElementById('account-name');
+  const accountUsername = document.getElementById('account-username');
+  const accountPassword = document.getElementById('account-password');
+  const accountSignIn = document.getElementById('account-signin');
+  const accountSignOut = document.getElementById('account-signout');
+  const accountStatus = document.getElementById('account-status');
+  const accountProtection = document.getElementById('account-protection');
 
   const currentDirectoryElement = document.getElementById('current-directory');
   const totalProgressBar = document.getElementById('total-progress');
@@ -49,8 +59,9 @@ window.addEventListener('DOMContentLoaded', () => {
   // State
   let isScanning = false;
   let isPaused = false;
+  let accountBusy = false;
   let installDir = null;
-  let gameVersion = 'nge';
+  let gameVersion = 'precu';
   let lastDownloadUpdate = Date.now();
   let lastDownloadBytes = 0;
 
@@ -153,10 +164,9 @@ window.addEventListener('DOMContentLoaded', () => {
 
       const savedVersion = await ipcRenderer.invoke('get-game-version');
       if (savedVersion) {
-        // Old profiles: 2.2.26/2.2.27 saved the Stardust SD channel. The SD
-        // galaxy is parked and the NGE galaxy is live, so those come back on
-        // the NGE button. An old 'nge' profile stays 'nge'.
-        const wanted = (savedVersion === 'eif' || savedVersion === 'stardust') ? 'nge' : savedVersion;
+        // Old profiles may name channels this launcher no longer offers;
+        // those come back on Pre-CU rather than leaving no version selected.
+        const wanted = resolveSavedGameVersion(savedVersion);
         const radio = gameVersionRadios.find(r => r.value === wanted);
         if (radio) radio.checked = true;
       }
@@ -193,25 +203,124 @@ window.addEventListener('DOMContentLoaded', () => {
   saveSettingsButton.addEventListener('click', saveSettings);
 
   // ------------------------------
+  // Saved Ghosts login
+  // ------------------------------
+  function setAccountStatus(text, isError = false) {
+    if (!accountStatus) return;
+    accountStatus.textContent = text || '';
+    accountStatus.classList.toggle('account-error', Boolean(isError));
+  }
+
+  function renderAccount(account) {
+    if (!accountForm || !accountSaved) return;
+    const signedIn = Boolean(account && account.signedIn);
+    accountForm.style.display = signedIn ? 'none' : '';
+    accountSaved.style.display = signedIn ? '' : 'none';
+    if (accountName) accountName.textContent = (account && account.username) || '';
+    if (accountProtection) {
+      const note = signedIn && account && account.protectionNote ? account.protectionNote : '';
+      accountProtection.textContent = note;
+      accountProtection.style.display = note ? '' : 'none';
+    }
+    if (!signedIn && account && account.username && accountUsername && !accountUsername.value) {
+      accountUsername.value = account.username;
+    }
+    if (signedIn) setAccountStatus('');
+    if (account && account.error) setAccountStatus(account.error, true);
+  }
+
+  async function refreshAccount() {
+    try {
+      const account = await ipcRenderer.invoke('get-account');
+      renderAccount(account || { signedIn: false });
+    } catch (error) {
+      setAccountStatus('Could not read the saved login.', true);
+    }
+  }
+
+  if (accountForm) {
+    accountForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (accountBusy) return;
+
+      const username = accountUsername ? accountUsername.value.trim() : '';
+      const password = accountPassword ? accountPassword.value : '';
+      if (!username || !password) {
+        setAccountStatus('Enter your username and password.', true);
+        return;
+      }
+
+      accountBusy = true;
+      if (accountSignIn) {
+        accountSignIn.disabled = true;
+        accountSignIn.textContent = 'SIGNING IN...';
+      }
+      setAccountStatus('Authenticating with the Ghosts login server...');
+
+      try {
+        const result = await ipcRenderer.invoke('login-account', {
+          username,
+          password,
+          version: selectedGameVersion()
+        });
+        if (result && result.success) {
+          if (accountPassword) accountPassword.value = '';
+          await refreshAccount();
+          setAccountStatus('Saved login — Pre-CU and Test Center will launch signed in.');
+        } else {
+          setAccountStatus((result && result.error) || 'Sign-in failed. Please try again.', true);
+        }
+      } catch (error) {
+        setAccountStatus(`Sign-in failed: ${describeIpcError(error)}`, true);
+      } finally {
+        accountBusy = false;
+        if (accountSignIn) {
+          accountSignIn.disabled = false;
+          accountSignIn.textContent = 'SIGN IN';
+        }
+        if (accountPassword) accountPassword.value = '';
+      }
+    });
+  }
+
+  if (accountSignOut) {
+    accountSignOut.addEventListener('click', async () => {
+      if (accountBusy) return;
+      accountBusy = true;
+      try {
+        const result = await ipcRenderer.invoke('remove-account');
+        if (result && result.success === false) {
+          throw new Error(result.error || 'Could not remove the saved login.');
+        }
+        if (accountUsername) accountUsername.value = '';
+        if (accountPassword) accountPassword.value = '';
+        setAccountStatus('Saved login removed.');
+        await refreshAccount();
+      } catch (error) {
+        setAccountStatus(`Could not remove the saved login: ${describeIpcError(error)}`, true);
+      } finally {
+        accountBusy = false;
+      }
+    });
+  }
+
+  // ------------------------------
   // Install Directory / Game Version
   // ------------------------------
   function versionLabel(version) {
-    // nge is the live NGE client (modded for Evolve); eif/stardust are the dormant SD
-    // (Stardust) profile, kept so an old saved selection still resolves.
-    if (version === 'nge') return 'NGE';
+    // eif/stardust are the dormant SD (Stardust) profile, kept so an old saved
+    // install still resolves; the launcher only offers the Pre-CU channels.
     if (version === 'eif' || version === 'stardust') return 'SD';
     return version === 'precu-testcenter' ? 'PRE-CU TEST CENTER' : 'PRE-CU';
   }
 
-  function versionValidExe(version, lowerName) {
-    // The NGE channel runs the NGE client; the Pre-CU channels
-    // run SWGEmu.exe. SD never reaches this: it has no exe picker.
-    if (version === 'nge') return lowerName === 'swgclient_r.exe';
+  function versionValidExe(lowerName) {
+    // Both offered channels run SWGEmu.exe. SD never reaches this: it has no
+    // executable picker.
     return lowerName === 'swgemu.exe';
   }
 
   function versionExeSettingKey(version) {
-    if (version === 'nge') return 'ngeExecutable';
     return version === 'precu-testcenter' ? 'precuTestCenterExecutable' : 'precuExecutable';
   }
 
@@ -230,22 +339,7 @@ window.addEventListener('DOMContentLoaded', () => {
       updateStatus(`${versionLabel(gameVersion)} install directory: ${installDir}`);
     } else {
       currentDirectoryElement.textContent = `No ${versionLabel(gameVersion)} install directory set`;
-      let notice = `Set a ${versionLabel(gameVersion)} installation directory`;
-
-      if (gameVersion === 'eif') {
-        // The SD button used to install the NGE client. Name that old folder and
-        // say it was left alone rather than just losing the player's path.
-        try {
-          const legacy = await ipcRenderer.invoke('get-legacy-sd-dir');
-          if (legacy) {
-            currentDirectoryElement.textContent =
-              `No ${versionLabel(gameVersion)} install directory set (old NGE install: ${legacy})`;
-            notice = 'The SD client is now Stardust — choose a new folder; your old NGE install is untouched.';
-          }
-        } catch (_) {}
-      }
-
-      updateStatus(notice);
+      updateStatus(`Set a ${versionLabel(gameVersion)} installation directory`);
     }
   }
 
@@ -253,24 +347,6 @@ window.addEventListener('DOMContentLoaded', () => {
     try {
       const selectedDir = await ipcRenderer.invoke('select-directory');
       if (selectedDir) {
-        // The NGE button installs the NGE client, but an old SD folder
-        // still holds the Stardust client and a Pre-CU folder holds its own exe.
-        // The clients must not share a folder, so stop before that is the target.
-        if (gameVersion === 'nge' && fs.existsSync(selectedDir)) {
-          // Stardust (SWGEmu.exe / StardustLauncher.exe) and Pre-CU
-          // (SWGEmu.exe / swgemu_live.cfg) must not become the NGE target.
-          const otherClient = ['SWGEmu.exe', 'StardustLauncher.exe', 'swgemu_live.cfg', 'precu_live.cfg']
-            .some(name => fs.existsSync(path.join(selectedDir, name)));
-          if (otherClient) {
-            const proceed = confirm(
-              'This folder already contains another Ghosts client (Stardust or Pre-CU).\n\n' +
-              'The NGE channel installs the NGE client, and the two clients ' +
-              'must not share a folder. Choose a new, empty folder instead.\n\n' +
-              'Use this folder anyway?'
-            );
-            if (!proceed) return;
-          }
-        }
         installDir = selectedDir;
         currentDirectoryElement.textContent = installDir;
         await ipcRenderer.invoke('save-install-dir', {
@@ -387,7 +463,7 @@ window.addEventListener('DOMContentLoaded', () => {
         const pickedDir = path.dirname(picked);
         const pickedName = path.basename(picked).toLowerCase();
 
-        const valid = versionValidExe(gameVersion, pickedName);
+        const valid = versionValidExe(pickedName);
 
         if (!valid) {
           updateStatus(`Please select a client .exe (for example SWGEmu.exe) for the ${versionLabel(gameVersion)} client.`);
@@ -423,9 +499,9 @@ window.addEventListener('DOMContentLoaded', () => {
       // available from the buttons for repairing an install.
       const foundExeName = path.basename(exePath);
 
-      // Both of these clients ship with someone else's login server configured;
-      // Play points them at Ghosts before starting.
-      if (gameVersion === 'precu-testcenter' || gameVersion === 'nge') {
+      // Only the PRE-CU Test Center profile needs its login server retargeted;
+      // the live Pre-CU client already points at Ghosts.
+      if (gameVersion === 'precu-testcenter') {
         updateStatus(`Configuring ${versionLabel(gameVersion)} login server...`);
         const loginResult = await ipcRenderer.invoke('configure-server-login', {
           version: gameVersion,
@@ -440,11 +516,27 @@ window.addEventListener('DOMContentLoaded', () => {
         }
       }
 
-      updateStatus(`Launching ${versionLabel(gameVersion)} — ${foundExeName}...`);
-      const result = await ipcRenderer.invoke('launch-game', exePath, installDir);
+      let account = null;
+      try {
+        account = await ipcRenderer.invoke('get-account');
+      } catch (_) {
+        // Login is optional; a failed account-state read must never stop Play.
+      }
+      if (account && account.signedIn) {
+        updateStatus(`Signing in to ${versionLabel(gameVersion)}...`);
+      } else {
+        updateStatus(`Launching ${versionLabel(gameVersion)} — ${foundExeName}...`);
+      }
+      const result = await ipcRenderer.invoke('launch-game', exePath, installDir, gameVersion);
 
       if (result && result.success) {
-        updateStatus(`${versionLabel(gameVersion)} launched successfully`);
+        if (result.autoLogin) {
+          updateStatus(`${versionLabel(gameVersion)} launched — saved login sent`);
+        } else if (result.loginWarning) {
+          updateStatus(result.loginWarning);
+        } else {
+          updateStatus(`${versionLabel(gameVersion)} launched successfully`);
+        }
       } else {
         throw new Error('The game process did not start.');
       }
@@ -599,8 +691,6 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 
   function versionFileUrl(version) {
-    // The NGE channel serves the NGE client feed (/tre/nge).
-    if (version === 'nge') return 'https://swg-ghosts.online/tre/nge/';
     // The dormant SD profile ships the Stardust client.
     if (version === 'eif' || version === 'stardust') return 'https://swg-ghosts.online/tre/stardust/';
     return 'https://swg-ghosts.online/tre/';
@@ -612,15 +702,10 @@ window.addEventListener('DOMContentLoaded', () => {
 
     const normalFiles = selectedFiles.filter(file => !isSharedUiFile(file));
 
-    // Shared UI/scaling files are hosted in the shared /tre/ tree. The NGE
-    // channel borrows them; the dormant SD (Stardust) profile ships its
-    // own complete ui/ tree, so pulling the shared one would overwrite it.
-    const sharedFiles = gameVersion === 'nge'
-      ? await ipcRenderer.invoke('load-required-files', 'precu')
-      : selectedFiles;
-    const sharedUiFiles = Array.isArray(sharedFiles)
-      ? sharedFiles.filter(isSharedUiFile)
-      : [];
+    // Shared UI/scaling files come from the selected channel's own manifest:
+    // the dormant SD (Stardust) profile ships its own complete ui/ tree, so
+    // pulling another channel's copy would overwrite it.
+    const sharedUiFiles = selectedFiles.filter(isSharedUiFile);
 
     const seen = new Set(normalFiles.map(file => String(file.name || '').toLowerCase()));
     for (const file of sharedUiFiles) {
@@ -953,6 +1038,7 @@ window.addEventListener('DOMContentLoaded', () => {
   // ------------------------------
   (async function init() {
     await loadSettings();
+    await refreshAccount();
     await loadVersionInstallDir();
     await refreshMaximizeIcon();
     updateStatus('Ready');

@@ -1,6 +1,6 @@
 {
   "name": "ghosts-launcher",
-  "version": "2.2.29",
+  "version": "3.0.0",
   "description": "SWG Ghosts Launcher",
   "main": "main.js",
   "author": "Ghosts_Dev",
@@ -23,16 +23,18 @@
   ],
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win --x64",
+    "build:win": "electron-builder --win --x64 --publish never",
     "deploy:win": "electron-builder --win --x64 -p always",
-    "build:linux": "electron-builder --linux --x64",
+    "build:linux": "electron-builder --linux --x64 --publish never",
     "deploy:linux": "electron-builder --linux --x64 -p always",
     "build:mac": "node scripts/build-mac.js",
     "build:mac:x64": "node scripts/build-mac.js --x64",
     "build:mac:arm64": "node scripts/build-mac.js --arm64",
     "publish:win": "node scripts/publish-win.js",
     "publish:github": "node scripts/publish-github.js",
-    "test:updater": "node scripts/updater-selftest.js"
+    "test:updater": "node scripts/updater-selftest.js",
+    "test:login": "node scripts/login-selftest.js",
+    "test:ui": "electron scripts/ui-selftest.js"
   },
   "devDependencies": {
     "electron": "^27.3.11",
@@ -65,6 +67,7 @@
       "output": "dist"
     },
     "files": [
+      "login.js",
       "**/*",
       "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}",
       "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}",
@@ -103,6 +106,8 @@
         }
       ],
       "category": "public.app-category.games",
+      "icon": "build/icon.icns",
+      "artifactName": "Ghosts-Launcher-${version}-mac-${arch}.${ext}",
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",

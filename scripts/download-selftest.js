@@ -10,7 +10,6 @@
 //
 //   node scripts/download-selftest.js                # text-ish entries (CDN rewrite surface)
 //   node scripts/download-selftest.js --all          # every entry (multi-GB, for a full audit)
-//   node scripts/download-selftest.js --version=nge
 //   node scripts/download-selftest.js --file=data_sku1_00.tre   # named entries only
 //
 // It also runs a control fetch with no Accept header, which is how the CDN
@@ -31,11 +30,10 @@ const HOST = 'https://swg-ghosts.online';
 // 'eif' is the SD channel: the Stardust client. 'stardust' stays as an alias
 // for the 2.2.25 test command.
 const SD_BASE = HOST + '/tre/stardust/';
-const BASES = { precu: HOST + '/tre/', 'precu-testcenter': HOST + '/tre/', nge: HOST + '/tre/cu/', eif: SD_BASE, stardust: SD_BASE };
+const BASES = { precu: HOST + '/tre/', 'precu-testcenter': HOST + '/tre/', eif: SD_BASE, stardust: SD_BASE };
 const MANIFESTS = {
   precu: HOST + '/tre/required-files.json',
   'precu-testcenter': HOST + '/tre/required-files.json',
-  nge: HOST + '/tre/cu/required-files.json',
   eif: SD_BASE + 'required-files.json',
   stardust: SD_BASE + 'required-files.json'
 };

@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>SWG Ghosts Launcher</title>
+  <title>SWG Ghosts Launcher v3.0</title>
 
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@700&display=swap');
@@ -159,14 +159,16 @@
     .side-buttons {
       position: absolute;
       right: 30px;
-      top: 35%;
-      transform: translateY(-50%);
+      /* Keep the added account panel below the window controls and above the
+         progress panel. The old centered column grew over both. */
+      top: 70px;
+      bottom: 220px;
       display: flex;
       flex-direction: column;
       gap: 12px;
-      /* At the 1280x720 minimum the whole column cannot fit; let it scroll
-         instead of pushing QUICK SCAN above the window. 1080p never scrolls. */
-      max-height: 70vh;
+      /* The full column is taller than the available space, especially at
+         1280x720; scroll the column instead of covering the window chrome. */
+      max-height: none;
       overflow-y: auto;
       padding-right: 2px;
     }
@@ -579,6 +581,108 @@
       color: var(--ghosts-cyan) !important;
     }
 
+    /* Saved Ghosts account — same dark teal / cyan treatment as the Uprising
+       launcher login panel, sized for this launcher's right-hand column. */
+    .account-panel {
+      width: 280px;
+      padding: 11px 12px 10px;
+      background: rgba(0, 20, 28, 0.92);
+      border: 1px solid rgba(85, 223, 255, 0.55);
+      border-radius: 8px;
+      box-shadow: 0 0 14px rgba(0, 0, 0, 0.45), inset 0 0 18px rgba(85, 223, 255, 0.05);
+      -webkit-app-region: no-drag;
+    }
+
+    .account-heading {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 9px;
+      color: var(--ghosts-cyan-bright);
+      font-family: 'Orbitron', sans-serif;
+      font-size: 12px;
+      letter-spacing: 1.4px;
+      text-transform: uppercase;
+    }
+
+    .account-version {
+      color: var(--ghosts-cyan);
+      font-size: 11px;
+      letter-spacing: 1px;
+      white-space: nowrap;
+    }
+
+    .account-form {
+      display: grid;
+      gap: 5px;
+    }
+
+    .account-form label {
+      color: var(--ghosts-cyan-bright);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 1.2px;
+    }
+
+    .account-form input {
+      width: 100%;
+      height: 32px;
+      padding: 6px 9px;
+      color: var(--ghosts-text);
+      background: #001c24;
+      border: 1px solid #037b90;
+      border-radius: 3px;
+      outline: none;
+      font: 13px 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      -webkit-app-region: no-drag;
+    }
+
+    .account-form input:focus {
+      border-color: #ffffff;
+      box-shadow: 0 0 0 1px var(--ghosts-cyan-bright);
+    }
+
+    .account-form .account-submit,
+    .account-saved .mini-button {
+      width: 100%;
+      margin-top: 4px;
+      padding: 9px 12px;
+      font-size: 12px;
+    }
+
+    .account-status {
+      min-height: 15px;
+      margin-top: 6px;
+      color: #78cbd5;
+      font-size: 11px;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+
+    .account-status.account-error {
+      color: #ff9a9a;
+    }
+
+    .account-saved {
+      display: grid;
+      gap: 8px;
+    }
+
+    .account-saved strong {
+      display: block;
+      color: #ffffff;
+      font-size: 16px;
+      line-height: 1.2;
+      overflow-wrap: anywhere;
+    }
+
+    .account-note {
+      margin-top: 2px;
+      color: #78cbd5;
+      font-size: 11px;
+      line-height: 1.35;
+    }
 
 </style>
 </head>
@@ -641,6 +745,29 @@
     <div class="play-button" id="play-button">PLAY</div>
 
     <div class="side-buttons">
+      <div class="account-panel" id="account-panel">
+        <div class="account-heading">
+          <span>GHOSTS ACCOUNT</span>
+          <span class="account-version">v3.0</span>
+        </div>
+        <div class="account-saved" id="account-saved" style="display:none;">
+          <div>
+            <strong id="account-name"></strong>
+            <div class="account-note">Saved login — Pre-CU and Test Center launch signed in.</div>
+            <div class="account-note" id="account-protection" style="display:none;"></div>
+          </div>
+          <button class="mini-button" id="account-signout" type="button">SIGN OUT</button>
+        </div>
+        <form class="account-form" id="account-form" autocomplete="on">
+          <label for="account-username">USERNAME</label>
+          <input id="account-username" name="username" type="text" maxlength="64" autocomplete="username" spellcheck="false" />
+          <label for="account-password">PASSWORD</label>
+          <input id="account-password" name="password" type="password" maxlength="128" autocomplete="current-password" />
+          <button class="side-button account-submit" id="account-signin" type="submit">SIGN IN</button>
+        </form>
+        <div class="account-status" id="account-status" role="status" aria-live="polite">Save this login to skip sign-in on Pre-CU and Test Center.</div>
+      </div>
+
       <button class="side-button" id="quick-scan">QUICK SCAN</button>
       <button class="side-button" id="full-scan">FULL SCAN (RECHECK ALL)</button>
       <button class="side-button" id="client-setup" title="Open the client's own graphics/sound options utility">CLIENT SETUP</button>
@@ -648,16 +775,12 @@
         <label style="display:block; margin-bottom:6px;">GAME VERSION</label>
         <div id="game-version-group" style="display:flex; flex-direction:column; gap:6px;">
           <label class="version-option" style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#FFFFFF; font-size:15px; font-weight:700;">
-            <input type="radio" name="game-version" value="precu" class="version-radio" style="accent-color:#4a9eff; width:16px; height:16px;">
+            <input type="radio" name="game-version" value="precu" class="version-radio" style="accent-color:#4a9eff; width:16px; height:16px;" checked>
             <span>SWG GHOSTS — PRE-CU</span>
           </label>
           <label class="version-option" style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#FFFFFF; font-size:15px; font-weight:700;">
             <input type="radio" name="game-version" value="precu-testcenter" class="version-radio" style="accent-color:#4a9eff; width:16px; height:16px;">
             <span>SWG GHOSTS — PRE-CU TEST CENTER</span>
-          </label>
-          <label class="version-option" style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#FFFFFF; font-size:15px; font-weight:700;">
-            <input type="radio" name="game-version" value="nge" class="version-radio" style="accent-color:#4a9eff; width:16px; height:16px;" checked>
-            <span>SWG GHOSTS — NGE</span>
           </label>
         </div>
       </div>

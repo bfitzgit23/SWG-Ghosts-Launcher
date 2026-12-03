@@ -1,6 +1,6 @@
 // machine-state.js - per-machine client state.
 //
-// The channel deliberately no longer ships these files (see the NGE publisher's
+// The channel deliberately no longer ships these files (see the client publisher's
 // PER_MACHINE set): the mode a client starts in belongs to the machine, not to the
 // download. Existing installs keep what they have - renderer.js never overwrites a
 // protected local file - so the one gap left is a fresh install, where nothing has

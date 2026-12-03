@@ -1,0 +1,61 @@
+name: Build Linux launcher
+
+# AppImage packaging needs a Linux host: electron-builder creates the desktop
+# icon symlink with semantics Windows refuses unless Developer Mode is enabled.
+# Run this from Actions -> "Build Linux launcher", or push a v* tag to build and
+# attach the AppImage to that release.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check the saved-login rules
+        run: npm run test:login
+
+      - name: Build the AppImage
+        run: npm run build:linux
+
+      - name: Show what was produced
+        run: |
+          ls -lh dist/*.AppImage dist/latest-linux.yml
+
+      - name: Upload the AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghosts-launcher-linux
+          path: |
+            dist/*.AppImage
+            dist/latest-linux.yml
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.AppImage
+            dist/latest-linux.yml
+
+      - name: Reminder
+        run: |
+          echo "The AppImage is in the workflow artifact 'ghosts-launcher-linux'."
+          echo "Copy it to the launcher host and refresh latest-linux.yml so Linux updates see this version."
