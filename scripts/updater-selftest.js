@@ -5,7 +5,9 @@
 //
 // Drives updater.js (the exact module main.js uses) against a fake autoUpdater to
 // prove the behaviour we cannot easily provoke against the live feeds:
-//   * the site feed is tried first and GitHub only when the site fails,
+//   * both feeds are checked and the newest version wins, so a stale site feed
+//     cannot hide a newer GitHub release,
+//   * download falls back to the next-newest feed when the chosen one fails,
 //   * a stalled download is cancelled and the fallback feed takes over (this is
 //     the "tries to download and just sits there" bug),
 //   * both feeds failing ends in a visible error instead of hanging,
@@ -56,7 +58,13 @@ class FakeUpdater extends EventEmitter {
     this.feeds = [];
     this.installs = [];
     this.downloads = 0;
+    this.checkForUpdatesCalls = 0;
+    this.doCheckForUpdatesCalls = 0;
+    this.checkForUpdatesPromise = null;
+    this.latestByFeed = new Map();
+    this.updateInfoAndProvider = null;
     this.downloadedUpdateHelper = this.script.downloadedUpdateHelper || null;
+    if (this.script.noUncachedCheck) this.doCheckForUpdates = undefined;
   }
 
   setFeedURL(config) {
@@ -64,8 +72,46 @@ class FakeUpdater extends EventEmitter {
     this.feeds.push(`${config.owner ? 'github' : 'generic'}:${config.url || `${config.owner}/${config.repo}`}`);
   }
 
+  // Model electron-updater 5.x: checkForUpdates() returns the same in-flight
+  // promise to every caller, while doCheckForUpdates() performs a fresh check.
   checkForUpdates() {
-    return this.script.check(this);
+    this.checkForUpdatesCalls += 1;
+    if (this.checkForUpdatesPromise != null) return this.checkForUpdatesPromise;
+    const pending = Promise.resolve()
+      .then(() => this.script.check(this))
+      .then((result) => {
+        this.recordCheckResult(result);
+        return result;
+      });
+    const wrapped = pending.finally(() => {
+      if (this.checkForUpdatesPromise === wrapped) this.checkForUpdatesPromise = null;
+    });
+    this.checkForUpdatesPromise = wrapped;
+    return wrapped;
+  }
+
+  async doCheckForUpdates() {
+    this.doCheckForUpdatesCalls += 1;
+    const result = await Promise.resolve().then(() => this.script.check(this));
+    this.recordCheckResult(result);
+    return result;
+  }
+
+  recordCheckResult(result) {
+    if (result && result.cancellationToken) {
+      // Model electron-updater: an available check writes the global provider
+      // before its promise resolves, and only that feed's provider is cached here.
+      this.latestByFeed.set(JSON.stringify(this.feed), result.updateInfo);
+      this.updateInfoAndProvider = { info: result.updateInfo, provider: { feed: this.feed } };
+    }
+  }
+
+  getUpdateInfoAndProvider() {
+    if (this.script.getUpdateInfoAndProvider) {
+      return Promise.resolve(this.script.getUpdateInfoAndProvider(this));
+    }
+    const info = this.latestByFeed.get(JSON.stringify(this.feed)) || { version: '0.0.0' };
+    return Promise.resolve({ info, provider: { feed: this.feed } });
   }
 
   downloadUpdate(token) {
@@ -82,8 +128,8 @@ class FakeUpdater extends EventEmitter {
 // --- fake feed behaviours ----------------------------------------------------
 
 // Up to date: the check answers, no update-available event.
-function upToDate() {
-  return () => Promise.resolve({ updateInfo: { version: '1.0.0' } });
+function upToDate(version = '1.0.0') {
+  return () => Promise.resolve({ updateInfo: { version } });
 }
 
 // Never answers, like a feed that accepts the connection and goes quiet.
@@ -103,6 +149,19 @@ function offers(version) {
     updater.emit('update-available', { version });
     return Promise.resolve({ updateInfo: { version }, cancellationToken: token });
   };
+}
+
+// Answers after a delay and emits update-available then. A timed-out check can
+// still do this, which must not be allowed to change the feed being downloaded.
+function offersAfter(version, delayMs) {
+  return (updater) =>
+    new Promise((resolve) => {
+      setTimeout(() => {
+        const token = fakeToken();
+        updater.emit('update-available', { version });
+        resolve({ updateInfo: { version }, cancellationToken: token });
+      }, delayMs);
+    });
 }
 
 function downloads(version, { progressMs = 15, stallAfter = null, failAfter = null } = {}) {
@@ -153,6 +212,7 @@ function makeController(script, options = {}) {
     checkTimeoutMs: 150,
     firstCheckDelayMs: 0,
     checkIntervalMs: 0,
+    currentVersion: '1.0.0',
     log: () => {},
   }, options));
   return { autoUpdater, controller };
@@ -183,15 +243,188 @@ async function main() {
     assert.strictEqual(modern.disableDifferentialDownload, true);
   });
 
-  // 2. Site first, and a current site feed ends the search.
-  await test('site up to date: one attempt, no fallback', async () => {
-    const { autoUpdater, controller } = makeController({ check: upToDate(), download: downloads('1.0.0') });
+  // 2. A site feed that says "current" must not end the search: GitHub may know
+  //    about a newer release.
+  await test('stale site current does not hide a newer GitHub release', async () => {
+    const { autoUpdater, controller } = makeController({
+      check: (updater) => (updater.feed.owner ? offers('3.0.1')(updater) : upToDate('3.0.0')(updater)),
+      download: downloads('3.0.1'),
+    }, { currentVersion: '3.0.0' });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready');
+    assert.strictEqual(state.version, '3.0.1');
+    assert.strictEqual(state.source, 'github');
+    assert.strictEqual(state.attempts.length, 2);
+    assert.strictEqual(autoUpdater.downloads, 1);
+    assert.deepStrictEqual(autoUpdater.feeds.map((f) => f.split(':')[0]), ['generic', 'github', 'github', 'github']);
+  });
+
+  // 2b. The first offered update is not automatically the best one.
+  await test('newest feed version wins over the first offered update', async () => {
+    const { autoUpdater, controller } = makeController({
+      check: (updater) => (updater.feed.owner ? offers('3.0.2')(updater) : offers('3.0.1')(updater)),
+      download: downloads('3.0.2'),
+    }, { currentVersion: '3.0.0' });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready');
+    assert.strictEqual(state.version, '3.0.2');
+    assert.strictEqual(state.source, 'github');
+    assert.strictEqual(autoUpdater.downloads, 1);
+  });
+
+  // 2b2. A staged-out feed reports a newer version but gives no cancellation
+  //      token. That must stay "current", not become a candidate or an error.
+  await test('staged newer feed is not treated as an update', async () => {
+    const { autoUpdater, controller } = makeController({
+      check: (updater) => (
+        updater.feed.owner
+          ? Promise.resolve({ updateInfo: { version: '3.0.1', stagingPercentage: 0 } })
+          : upToDate('3.0.0')(updater)
+      ),
+      download: downloads('3.0.1'),
+    }, { currentVersion: '3.0.0' });
     const state = await controller.runCheck('test');
     assert.strictEqual(state.phase, 'current');
-    assert.strictEqual(state.attempts.length, 1);
-    assert.strictEqual(autoUpdater.feeds.length, 1);
-    assert.ok(autoUpdater.feeds[0].startsWith('generic:'));
-    assert.strictEqual(autoUpdater.autoDownload, false, 'autoDownload must be off so the download can be watched');
+    assert.strictEqual(autoUpdater.downloads, 0);
+    assert.strictEqual(state.attempts.length, 2);
+  });
+
+  // 2b3. A late provider write must not choose the artefact: the selected
+  //      feed/provider is fetched directly and pinned before download.
+  await test('download uses the selected feed provider after a late provider write', async () => {
+    let downloadedProvider;
+    const { controller } = makeController({
+      check: (updater) => (updater.feed.owner ? offers('3.0.2')(updater) : upToDate('3.0.0')(updater)),
+      download: (updater, token) => {
+        downloadedProvider = updater.updateInfoAndProvider;
+        return downloads('3.0.2')(updater, token);
+      },
+      getUpdateInfoAndProvider: (updater) => {
+        // Simulate a timed-out site check writing its provider late.
+        updater.updateInfoAndProvider = { info: { version: '3.0.1' }, provider: { feed: { owner: false } } };
+        return Promise.resolve({ info: { version: '3.0.2' }, provider: { feed: updater.feed } });
+      },
+    }, { currentVersion: '3.0.0' });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready');
+    assert.strictEqual(state.source, 'github');
+    assert.strictEqual(downloadedProvider.info.version, '3.0.2');
+    assert.strictEqual(downloadedProvider.provider.feed.owner, 'example');
+  });
+
+  // 2b4. A feed that publishes a newer build between recheck and provider
+  //      handoff must be downloaded, not skipped for an older feed.
+  await test('provider newer than the recheck is used', async () => {
+    const { autoUpdater, controller } = makeController({
+      check: (updater) => (updater.feed.owner ? offers('3.0.2')(updater) : upToDate('3.0.0')(updater)),
+      getUpdateInfoAndProvider: (updater) => Promise.resolve({
+        info: { version: '3.0.3' },
+        provider: { feed: updater.feed },
+      }),
+      download: downloads('3.0.3'),
+    }, { currentVersion: '3.0.0' });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready');
+    assert.strictEqual(state.version, '3.0.3');
+    assert.strictEqual(state.source, 'github');
+    assert.strictEqual(autoUpdater.downloads, 1);
+  });
+
+  // 2c. A newer site build still wins when GitHub is current.
+  await test('newer site feed wins when GitHub is current', async () => {
+    const { autoUpdater, controller } = makeController({
+      check: (updater) => (updater.feed.owner ? upToDate('3.0.0')(updater) : offers('3.0.2')(updater)),
+      download: downloads('3.0.2'),
+    }, { currentVersion: '3.0.0' });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready');
+    assert.strictEqual(state.version, '3.0.2');
+    assert.strictEqual(state.source, 'site');
+    assert.strictEqual(autoUpdater.downloads, 1);
+  });
+
+  // 2d. One working feed that is current is enough to report current; a failed
+  //     secondary feed must not turn that into an error.
+  await test('current site feed survives a GitHub failure', async () => {
+    const { controller } = makeController({
+      check: (updater) => (updater.feed.owner ? rejects('GitHub down')(updater) : upToDate('3.0.0')(updater)),
+      download: downloads('3.0.1'),
+    }, { currentVersion: '3.0.0' });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'current');
+    assert.strictEqual(state.attempts.length, 2);
+    assert.ok(/GitHub down/.test(state.attempts[1].error));
+  });
+
+  // 2e. If the newest download fails, the controller still tries the next-newest
+  //     update instead of giving up.
+  await test('download failure falls back to the next-newest feed', async () => {
+    const { autoUpdater, controller } = makeController({
+      check: (updater) => (updater.feed.owner ? offers('3.0.2')(updater) : offers('3.0.1')(updater)),
+      download: (updater, token) => (
+        updater.feed.owner
+          ? downloads('3.0.2', { failAfter: 1 })(updater, token)
+          : downloads('3.0.1')(updater, token)
+      ),
+    }, { currentVersion: '3.0.0' });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready');
+    assert.strictEqual(state.version, '3.0.1');
+    assert.strictEqual(state.source, 'site');
+    assert.strictEqual(autoUpdater.downloads, 2);
+  });
+
+  // 2f. A feed that no longer offers the update when rechecked is skipped and
+  //     the next-newest feed is used.
+  await test('recheck that loses the update falls back to the next feed', async () => {
+    let siteChecks = 0;
+    const { autoUpdater, controller } = makeController({
+      check: (updater) => {
+        if (!updater.feed.owner) {
+          siteChecks += 1;
+          return siteChecks === 1 ? offers('3.0.2')(updater) : upToDate('3.0.0')(updater);
+        }
+        return offers('3.0.1')(updater);
+      },
+      download: downloads('3.0.1'),
+    }, { currentVersion: '3.0.0' });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready');
+    assert.strictEqual(state.version, '3.0.1');
+    assert.strictEqual(state.source, 'github');
+    assert.strictEqual(autoUpdater.downloads, 1);
+  });
+
+  // 2g. A provider-fetch failure on the newest feed falls through to the next.
+  await test('provider fetch failure falls back to the next feed', async () => {
+    const { autoUpdater, controller } = makeController({
+      check: (updater) => (updater.feed.owner ? offers('3.0.2')(updater) : offers('3.0.1')(updater)),
+      getUpdateInfoAndProvider: (updater) => (
+        updater.feed.owner
+          ? Promise.reject(new Error('provider down'))
+          : Promise.resolve({ info: { version: '3.0.1' }, provider: { feed: updater.feed } })
+      ),
+      download: downloads('3.0.1'),
+    }, { currentVersion: '3.0.0' });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready');
+    assert.strictEqual(state.version, '3.0.1');
+    assert.strictEqual(state.source, 'site');
+    assert.strictEqual(autoUpdater.downloads, 1);
+  });
+
+  // 2h. With no direct provider getter, the version-checked global provider is
+  //     still used for the selected feed.
+  await test('no provider getter falls back to the checked provider', async () => {
+    const { autoUpdater, controller } = makeController({
+      check: (updater) => (updater.feed.owner ? offers('3.0.2')(updater) : offers('3.0.1')(updater)),
+      getUpdateInfoAndProvider: undefined,
+      download: downloads('3.0.2'),
+    }, { currentVersion: '3.0.0' });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready');
+    assert.strictEqual(state.version, '3.0.2');
+    assert.strictEqual(state.source, 'github');
   });
 
   // 3. Site silently hangs -> check timeout -> GitHub serves the update.
@@ -210,7 +443,45 @@ async function main() {
     assert.strictEqual(state.attempts.length, 2);
     assert.ok(/timed out/i.test(state.attempts[0].error), `site attempt error was: ${state.attempts[0].error}`);
     assert.ok(elapsed < 3000, `fallback took ${elapsed}ms`);
-    assert.deepStrictEqual(autoUpdater.feeds.map((f) => f.split(':')[0]), ['generic', 'github']);
+    assert.deepStrictEqual(autoUpdater.feeds.map((f) => f.split(':')[0]), ['generic', 'github', 'github', 'github']);
+    assert.strictEqual(autoUpdater.checkForUpdatesCalls, 0, 'the cached checkForUpdates path must not be used');
+    assert.ok(autoUpdater.doCheckForUpdatesCalls >= 2, 'both feeds must use the uncached check path');
+  });
+
+  // 3a. Older electron-updater builds expose only checkForUpdates(); the
+  //     fallback still must compare both feeds rather than stopping at one.
+  await test('updater without the uncached check still compares feeds', async () => {
+    const { autoUpdater, controller } = makeController({
+      noUncachedCheck: true,
+      check: (updater) => (updater.feed.owner ? offers('3.0.2')(updater) : offers('3.0.1')(updater)),
+      download: downloads('3.0.2'),
+    }, { currentVersion: '3.0.0' });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready');
+    assert.strictEqual(state.version, '3.0.2');
+    assert.strictEqual(state.source, 'github');
+    assert.ok(autoUpdater.checkForUpdatesCalls >= 2, 'fallback checks must reach both feeds');
+    assert.strictEqual(autoUpdater.doCheckForUpdatesCalls, 0);
+  });
+
+  // 3b. A timed-out feed can answer later and emit update-available. That event
+  //     must not be attributed to the GitHub check that is running at the time.
+  await test('late update-available from a timed-out feed is ignored', async () => {
+    let githubChecks = 0;
+    const { controller } = makeController({
+      check: (updater) => {
+        if (!updater.feed.owner) return offersAfter('9.9.8', 300)(updater);
+        githubChecks += 1;
+        return githubChecks === 1 ? offersAfter('9.9.9', 100)(updater) : offers('9.9.9')(updater);
+      },
+      download: downloads('9.9.9'),
+      checkTimeoutMs: 250,
+    });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready', `phase ${state.phase} error ${state.error}`);
+    assert.strictEqual(state.version, '9.9.9');
+    assert.strictEqual(state.source, 'github');
+    assert.ok(/timed out/i.test(state.attempts[0].error), `site attempt error was: ${state.attempts[0].error}`);
   });
 
   // 4. Site offers an update but the download goes quiet -> watchdog cancels it
@@ -296,6 +567,20 @@ async function main() {
     assert.strictEqual(normal.controller.installNow(), true);
     assert.deepStrictEqual(normal.autoUpdater.installs, [[true, true]]);
     assert.strictEqual(normal.autoUpdater.autoInstallOnAppQuit, true);
+  });
+
+  // 7b. A check error that arrives after a successful download must not replace
+  //     the ready state; only an install-stage failure should surface.
+  await test('late check error after ready is ignored until install', async () => {
+    const { autoUpdater, controller } = makeController({ check: offers('9.9.9'), download: downloads('9.9.9') });
+    const state = await controller.runCheck('test');
+    assert.strictEqual(state.phase, 'ready');
+    assert.strictEqual(state.error, null);
+    autoUpdater.emit('error', new Error('late check failed'));
+    assert.strictEqual(controller.getState().error, null);
+    controller.installNow();
+    autoUpdater.emit('error', new Error('installer failed'));
+    assert.ok(/installer failed/.test(controller.getState().error));
   });
 
   // 8. A run that is already in flight is not restarted by a second caller.

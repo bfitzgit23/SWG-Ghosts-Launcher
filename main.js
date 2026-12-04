@@ -44,13 +44,25 @@ const SD_BASE_URL = 'https://swg-ghosts.online/tre/stardust/';
 const PRECU_TESTCENTER_LOGIN_IP = '212.28.185.14';
 const GHOSTS_LIVE_LOGIN_HOST = 'login.swg-ghosts.online';
 const GHOSTS_LOGIN_PORT = 44453;
+// CU (ProjectSWG/Holocore): its login server runs on the game box and checks
+// the CU client build string, so this channel signs in with its own version.
+const HOLOCORE_LOGIN_HOST = '169.58.32.19';
+const HOLOCORE_LOGIN_PORT = 44463;
+// CU is started by the ProjectSWG launcher, not by SwgClient_r.exe directly:
+// the launcher signs in to Holocore and runs the client through its
+// UDP-to-TCP forwarder. A directly started client skips both and fails with
+// "You were unable to connect to the Login Server".
+const PROJECTSWG_LAUNCHER_EXE = 'ProjectSWG.exe';
+const PROJECTSWG_APP_DIRECTORY = 'ProjectSWG';
+const PROJECTSWG_LOGIN_URL = `ws://${HOLOCORE_LOGIN_HOST}:${HOLOCORE_LOGIN_PORT}/game`;
+const PROJECTSWG_UPDATE_SERVER = 'projectswg_cu';
 // The channels the launcher offers, and the only ones the saved login applies
 // to: the Pre-CU client and its Test Center both accept a session token.
 const ACCOUNT_VERSIONS = new Set(GAME_VERSION_VALUES);
 // Install folders can also be saved for the dormant SD profile. Any other
 // version (a stale channel call, for example) is rejected rather than aliased
 // to the Pre-CU folder.
-const INSTALL_DIR_VERSIONS = new Set(['precu', 'precu-testcenter', 'eif', 'stardust']);
+const INSTALL_DIR_VERSIONS = new Set(['precu', 'precu-testcenter', 'eif', 'stardust', 'cu']);
 const LOGIN_ENDPOINTS = {
   precu: { host: GHOSTS_LIVE_LOGIN_HOST, port: GHOSTS_LOGIN_PORT },
   'precu-testcenter': { host: PRECU_TESTCENTER_LOGIN_IP, port: GHOSTS_LOGIN_PORT }
@@ -526,9 +538,8 @@ function appendLauncherDiagnostic(message) {
 // Server login configuration
 // ------------------------------
 // Only the PRE-CU Test Center profile needs its login server retargeted.
-function configureServerLogin(dir) {
+function configureServerLogin(dir, loginIp = PRECU_TESTCENTER_LOGIN_IP, loginPort = GHOSTS_LOGIN_PORT, label = 'PRE-CU Test Center') {
   try {
-    const label = 'PRE-CU Test Center';
 
     if (!dir || typeof dir !== 'string') {
       return { success: false, error: `No ${label} installation directory selected.` };
@@ -546,7 +557,7 @@ function configureServerLogin(dir) {
       path.join(rootDir, 'game', 'login.cfg')
     ];
 
-    const loginPath = candidates.find(p => fs.existsSync(p) && fs.statSync(p).isFile());
+    let loginPath = candidates.find(p => fs.existsSync(p) && fs.statSync(p).isFile());
     if (!loginPath) {
       return {
         success: false,
@@ -565,9 +576,20 @@ function configureServerLogin(dir) {
     };
 
     if (addressPattern.test(content)) {
-      content = content.replace(addressPattern, `$1${PRECU_TESTCENTER_LOGIN_IP}`);
+      content = content.replace(addressPattern, `$1${loginIp}`);
     } else {
-      appendLine(`loginServerAddress0=${PRECU_TESTCENTER_LOGIN_IP}`);
+      appendLine(`loginServerAddress0=${loginIp}`);
+    }
+
+    // The CU client defaults to the Pre-CU login port, so the port has to be
+    // retargeted alongside the address.
+    const portPattern = /(^[ \t]*loginServerPort0[ \t]*=[ \t]*)([^\r\n;#]+)/mi;
+    if (portPattern.test(content)) {
+      content = content.replace(portPattern, `$1${loginPort}`);
+    } else if (addressPattern.test(content)) {
+      content = content.replace(addressPattern, (match) => `${match}\r\n\tloginServerPort0=${loginPort}`);
+    } else {
+      appendLine(`loginServerPort0=${loginPort}`);
     }
 
     if (content !== before) {
@@ -581,13 +603,72 @@ function configureServerLogin(dir) {
       }
     }
 
-    return { success: true, changed: content !== before, path: loginPath, loginIp: PRECU_TESTCENTER_LOGIN_IP };
+    return { success: true, changed: content !== before, path: loginPath, loginIp };
+
   } catch (error) {
     return { success: false, error: error.message };
   }
 }
 
+// Write the saved username into the client's own login config. The command
+// line also carries loginClientID, but the login screen reads this file and an
+// empty value makes it submit an empty username, which the server reports as
+// automatic registration being disabled.
+function configureClientLoginName(dir, label, username) {
+  try {
+    const safeName = String(username || '').replace(/[\r\n]/g, '').trim().slice(0, 32);
+    if (!dir || typeof dir !== 'string' || !safeName) {
+      return { success: false, changed: false };
+    }
+
+    const rootDir = path.resolve(dir);
+    const candidates = [
+      path.join(rootDir, 'swgemu_login.cfg'),
+      path.join(rootDir, 'login.cfg'),
+      path.join(rootDir, 'game', 'swgemu_login.cfg'),
+      path.join(rootDir, 'game', 'login.cfg')
+    ];
+    const loginPath = candidates.find(p => fs.existsSync(p) && fs.statSync(p).isFile());
+    if (!loginPath) {
+      return { success: false, changed: false };
+    }
+
+    const before = fs.readFileSync(loginPath, 'utf8');
+    let content = before;
+    const keyPattern = /(^[ \t]*loginClientID[ \t]*=[ \t]*)([^\r\n;#]*)/mi;
+    if (keyPattern.test(content)) {
+      content = content.replace(keyPattern, (match, prefix) => `${prefix}${safeName}`);
+    } else {
+      const sectionPattern = /(^[ \t]*\[ClientGame\][ \t]*\r?\n)/mi;
+      if (sectionPattern.test(content)) {
+        content = content.replace(sectionPattern, (match) => `${match}loginClientID=${safeName}\r\n`);
+      } else {
+        if (!content.endsWith('\n')) content += '\r\n';
+        content += `[ClientGame]\r\nloginClientID=${safeName}\r\n`;
+      }
+    }
+
+    if (content !== before) {
+      const temp = loginPath + `.ghosts-login-name-${process.pid}-${Date.now()}.tmp`;
+      fs.writeFileSync(temp, content, 'utf8');
+      try {
+        fs.renameSync(temp, loginPath);
+      } catch (error) {
+        try { if (fs.existsSync(temp)) fs.unlinkSync(temp); } catch (_) {}
+        return { success: false, changed: false, error: `Could not write ${label} login name: ${error.message}` };
+      }
+    }
+
+    return { success: true, changed: content !== before, path: loginPath };
+  } catch (error) {
+    return { success: false, changed: false, error: error.message };
+  }
+}
+
 ipcMain.handle('configure-server-login', async (event, { version = 'precu', dir } = {}) => {
+  // CU is started by the ProjectSWG launcher, which owns its login server
+  // settings; the CU client's login.cfg is not rewritten anymore.
+  if (version === 'cu') return { success: true, changed: false };
   if (version !== 'precu-testcenter') return { success: true, changed: false };
   return configureServerLogin(dir);
 });
@@ -747,12 +828,17 @@ function buildLoginArguments(endpoint, username, sessionId) {
 
 async function createLoginSessionForVersion(version, username, password) {
   const endpoint = getLoginEndpoint(version);
-  const session = await createLoginSession(`${endpoint.host}:${endpoint.port}`, username, password, LOGIN_TIMEOUT_MS);
+  const session = await createLoginSession(`${endpoint.host}:${endpoint.port}`, username, password, LOGIN_TIMEOUT_MS, endpoint.clientVersion);
   return { session, endpoint };
 }
 
 async function buildLaunchLogin(version) {
   if (!ACCOUNT_VERSIONS.has(version)) return { args: [], autoLogin: false, warning: null };
+
+  // CU launches the ProjectSWG launcher instead of the client: no session can
+  // be passed on the client's command line, and the launcher reads the saved
+  // login from its own settings (configureProjectSwgSettings).
+  if (version === 'cu') return { args: [], autoLogin: false, warning: null };
 
   const account = loadAccountPassword();
   if (!account) return { args: [], autoLogin: false, warning: null };
@@ -777,11 +863,211 @@ async function buildLaunchLogin(version) {
   }
 }
 
+// ------------------------------
+// CU: the ProjectSWG launcher
+// ------------------------------
+// Holocore's login server and the CU client both expect the ProjectSWG
+// launcher: it signs in with the saved Ghosts login and then starts
+// SwgClient_r.exe through its forwarder. Starting the client on its own skips
+// that forwarder, which the client reports as "Failed to Log In".
+function readSettingsFile() {
+  const settingsPath = getSettingsPath();
+  if (!fs.existsSync(settingsPath)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(settingsPath, 'utf8')) || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function projectSwgLauncherPath() {
+  const saved = readSettingsFile().projectSwgLauncherPath;
+  if (saved && typeof saved === 'string' && fs.existsSync(saved)) return saved;
+
+  const candidates = [];
+  const localAppData = process.env.LOCALAPPDATA;
+  if (localAppData) {
+    candidates.push(path.join(localAppData, PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE));
+    candidates.push(path.join(localAppData, 'Programs', PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE));
+  }
+  if (process.env.ProgramFiles) {
+    candidates.push(path.join(process.env.ProgramFiles, PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE));
+  }
+  if (process.env['ProgramFiles(x86)']) {
+    candidates.push(path.join(process.env['ProgramFiles(x86)'], PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE));
+  }
+  // The ProjectSWG launcher is often installed on the same drive as the game
+  // client (for example G:\ProjectSWG next to G:\Ghosts_CU).
+  const configured = readSettingsFile();
+  const roots = new Set();
+  for (const key of ['precuInstallDir', 'precuTestCenterInstallDir', 'cuInstallDir']) {
+    const dir = configured[key];
+    if (typeof dir !== 'string' || !dir) continue;
+    try { roots.add(path.parse(dir).root); } catch (_) {}
+  }
+  for (const root of roots) {
+    const candidate = path.join(root, PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE);
+    if (!candidates.includes(candidate)) candidates.push(candidate);
+  }
+  return candidates.find(candidate => {
+    try { return fs.existsSync(candidate) && fs.statSync(candidate).isFile(); }
+    catch (_) { return false; }
+  }) || null;
+}
+
+// The ProjectSWG launcher keeps its own settings.json in %APPDATA%\ProjectSWG.
+// Play has to point it at Ghosts-Holocore: a local (username + password)
+// login entry for the game box, that entry selected, and the saved Ghosts
+// account filled in. Without this the launcher signs in to a different server
+// and the CU client fails with "Failed to Log In".
+function projectSwgSettingsPath() {
+  return path.join(app.getPath('appData'), PROJECTSWG_APP_DIRECTORY, 'settings.json');
+}
+
+function configureProjectSwgSettings() {
+  const settingsPath = projectSwgSettingsPath();
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+
+  let settings = {};
+  try {
+    if (fs.existsSync(settingsPath)) {
+      settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) || {};
+    }
+  } catch (_) {
+    settings = {};
+  }
+
+  if (!settings.login || typeof settings.login !== 'object') settings.login = {};
+  const login = settings.login;
+  if (!login.authentications || typeof login.authentications !== 'object') login.authentications = {};
+
+  // The ProjectSWG launcher owns this login. Keep a working entry (its CU
+  // password can differ from the Pre-CU one); only seed it from the saved
+  // Ghosts account when it is missing.
+  const account = loadAccountPassword();
+  const existingLocal = login.authentications.local;
+  const hasLocalLogin = existingLocal && typeof existingLocal === 'object'
+    && typeof existingLocal.username === 'string' && existingLocal.username
+    && typeof existingLocal.password === 'string' && existingLocal.password;
+  if (!hasLocalLogin && account && !account.error && typeof account.username === 'string' && account.username) {
+    login.authentications.local = {
+      username: account.username,
+      password: account.password || ''
+    };
+  }
+  if (!login.authentications.local) {
+    login.authentications.local = { username: '', password: '' };
+  }
+  if (account) account.password = '';
+
+  login.local_server = {
+    name: 'local',
+    url: PROJECTSWG_LOGIN_URL,
+    update_server: PROJECTSWG_UPDATE_SERVER,
+    authentication_source: 'local'
+  };
+  // The launcher always lists the local server last, so selecting it by name
+  // signs in to Ghosts instead of the ProjectSWG test center.
+  login.last_selected_server = 'local';
+
+  if (!settings.update || typeof settings.update !== 'object') settings.update = {};
+  if (!settings.update.local_path) {
+    const cuInstallDir = readSettingsFile().cuInstallDir;
+    if (typeof cuInstallDir === 'string' && cuInstallDir) {
+      // The ProjectSWG launcher owns the CU client; point its update folder at
+      // the parent of a ...\CU install so it reuses the same client.
+      settings.update.local_path = path.basename(cuInstallDir).toLowerCase() === 'cu'
+        ? path.dirname(cuInstallDir)
+        : cuInstallDir;
+    } else {
+      // No Ghosts CU folder and no ProjectSWG update folder yet: give it a
+      // concrete folder so its update server can download the CU client
+      // instead of resolving a relative "CU" folder that does not exist.
+      settings.update.local_path = path.join(app.getPath('userData'), 'ProjectSWG');
+    }
+  }
+  if (typeof settings.update.local_path === 'string' && path.isAbsolute(settings.update.local_path)) {
+    try {
+      // The ProjectSWG launcher refuses to play unless its ...\CU folder
+      // exists, so make sure it is there before it is opened.
+      fs.mkdirSync(path.join(settings.update.local_path, 'CU'), { recursive: true });
+    } catch (_) {}
+  }
+  if (!settings.general || typeof settings.general !== 'object') {
+    settings.general = { wine: null, admin: false };
+  }
+  if (!settings.forwarder || typeof settings.forwarder !== 'object') {
+    settings.forwarder = { send_interval: 1000, send_max: 400 };
+  }
+
+  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 4), 'utf8');
+  return settingsPath;
+}
+
+async function launchProjectSwgLauncher() {
+  // CU signs in with the saved Ghosts account: without it the ProjectSWG
+  // launcher would open with empty fields and the client would fail again.
+  const account = loadAccountPassword();
+  if (!account || account.error || !account.username) {
+    return {
+      success: false,
+      error: 'Save your Ghosts login in the account panel first. CU Play gives that saved login to the ProjectSWG launcher, which signs in to Ghosts-Holocore with it.'
+    };
+  }
+
+  let launcherPath = projectSwgLauncherPath();
+  if (!launcherPath) {
+    const picked = await dialog.showOpenDialog({
+      title: 'Select ProjectSWG.exe (the ProjectSWG launcher that runs CU)',
+      properties: ['openFile'],
+      filters: [
+        { name: 'ProjectSWG launcher', extensions: ['exe'] },
+        { name: 'All Files', extensions: ['*'] }
+      ]
+    });
+    if (picked.canceled || !picked.filePaths.length) {
+      return {
+        success: false,
+        error: 'CU is started by the ProjectSWG launcher. Select ProjectSWG.exe to play.'
+      };
+    }
+    launcherPath = picked.filePaths[0];
+    try {
+      const settings = readSettingsFile();
+      settings.projectSwgLauncherPath = launcherPath;
+      fs.mkdirSync(path.dirname(getSettingsPath()), { recursive: true });
+      fs.writeFileSync(getSettingsPath(), JSON.stringify(settings, null, 2));
+    } catch (_) {}
+  }
+
+  try {
+    configureProjectSwgSettings();
+  } catch (error) {
+    return {
+      success: false,
+      error: 'Could not prepare the ProjectSWG launcher settings: ' + error.message
+    };
+  }
+
+  try {
+    const result = await launchExecutable(launcherPath, []);
+    return {
+      ...result,
+      launcher: launcherPath,
+      projectSwgLauncher: true,
+      autoLogin: false,
+      loginWarning: null
+    };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+}
+
 ipcMain.handle('get-account', () => accountSnapshot());
 
 ipcMain.handle('login-account', async (event, { username, password, version } = {}) => {
   if (version !== undefined && !ACCOUNT_VERSIONS.has(version)) {
-    return { success: false, error: 'That game version is not available. Choose Pre-CU or Pre-CU Test Center.' };
+    return { success: false, error: 'That game version is not available. Choose Pre-CU, Pre-CU Test Center or CU.' };
   }
 
   let input;
@@ -793,6 +1079,18 @@ ipcMain.handle('login-account', async (event, { username, password, version } = 
 
   try {
     const selectedVersion = version || 'precu';
+    if (selectedVersion === 'cu') {
+      // CU is started by the ProjectSWG launcher, which signs in to Holocore
+      // with this saved account: no session can be verified here, so save it
+      // and let Play configure the launcher with it.
+      writeAccountFile(input.username, input.password);
+      input.password = '';
+      return {
+        success: true,
+        username: input.username,
+        note: 'CU signs in through the ProjectSWG launcher with this saved login.'
+      };
+    }
     let passwordToSave = input.password;
     await createLoginSessionForVersion(selectedVersion, input.username, passwordToSave);
     input.password = '';
@@ -869,8 +1167,11 @@ ipcMain.handle('check-installation', async (event, { version = 'precu', dir } = 
       };
     }
 
-    // Both Pre-CU channels run SWGEmu.exe.
-    const names = ['SWGEmu.exe', 'swgemu.exe', 'SWGEMU.exe'];
+    // Both Pre-CU channels run SWGEmu.exe; the CU channel runs the
+    // ProjectSWG client, SwgClient_r.exe.
+    const names = version === 'cu'
+      ? ['SwgClient_r.exe', 'swgclient_r.exe', 'SwgClient_R.exe']
+      : ['SWGEmu.exe', 'swgemu.exe', 'SWGEMU.exe'];
 
     const wanted = new Set(names.map(n => n.toLowerCase()));
     const skipDirs = new Set([
@@ -926,7 +1227,7 @@ ipcMain.handle('check-installation', async (event, { version = 'precu', dir } = 
       }
     }
 
-    const expected = 'SWGEmu.exe';
+    const expected = version === 'cu' ? 'SwgClient_r.exe' : 'SWGEmu.exe';
     return {
       ok: !!exePath,
       version,
@@ -1362,6 +1663,10 @@ function launchExecutable(exePath, extraArgs = []) {
 }
 
 ipcMain.handle('launch-game', async (event, exePath, installDir, version = 'precu') => {
+  // CU is started by the ProjectSWG launcher: it owns the client, its login
+  // and its forwarder, so no install folder or client exe is needed here.
+  if (version === 'cu') return launchProjectSwgLauncher();
+
   // Stale-cache protection before every launch — see clearStaleClientCache().
   try {
     const cleared = clearStaleClientCache(installDir, exePath);
@@ -1387,6 +1692,29 @@ ipcMain.handle('launch-game', async (event, exePath, installDir, version = 'prec
     } catch (error) {
       try {
         appendLauncherDiagnostic('Pre-launch machine state skipped: ' + error.message);
+      } catch (_) {}
+    }
+  }
+
+  // The client's login screen reads its own config, not only the arguments.
+  // Prefill the saved username so a fallback sign-in never submits an empty
+  // username (which the server reports as automatic registration disabled).
+  if (version === 'precu' || version === 'precu-testcenter') {
+    try {
+      const account = loadAccountPassword();
+      if (account && !account.error && account.username) {
+        const identity = configureClientLoginName(
+          installDir,
+          version === 'precu' ? 'Pre-CU' : 'Pre-CU Test Center',
+          account.username
+        );
+        if (identity.changed) {
+          appendLauncherDiagnostic(`Pre-launch login name: ${identity.path}`);
+        }
+      }
+    } catch (error) {
+      try {
+        appendLauncherDiagnostic('Pre-launch login name skipped: ' + error.message);
       } catch (_) {}
     }
   }
@@ -1551,6 +1879,8 @@ ipcMain.handle('save-install-dir', (event, { version = 'precu', dir }) => {
     settings.sdInstallDir = dir;
   } else if (version === 'precu-testcenter') {
     settings.precuTestCenterInstallDir = dir;
+  } else if (version === 'cu') {
+    settings.cuInstallDir = dir;
   } else {
     settings.precuInstallDir = dir;
   }
@@ -1571,6 +1901,7 @@ ipcMain.handle('get-install-dir', (event, version = 'precu') => {
     return settings.sdInstallDir || settings.stardustInstallDir || null;
   }
   if (version === 'precu-testcenter') return settings.precuTestCenterInstallDir || null;
+  if (version === 'cu') return settings.cuInstallDir || null;
   return settings.precuInstallDir || null;
   } catch (_) {
     return null;
@@ -1675,8 +2006,8 @@ ipcMain.handle('open-logs', async () => {
 // ------------------------------
 // Launcher auto-update
 // ------------------------------
-// Updates come from our own site first (swg-ghosts.online/launcher) and fall back
-// to the GitHub release if the site is unreachable or the download stalls. The
+// Both the site feed and the GitHub release are checked, and the newest version
+// wins; a stale site feed therefore cannot hide a newer GitHub release. The
 // download/watchdog/fallback logic lives in updater.js so it can be exercised
 // without Electron (see scripts/updater-selftest.js).
 let updaterController = null;
@@ -1717,15 +2048,17 @@ function configureAutoUpdater() {
             message: state.error,
             feed: state.feedLabel
           });
-        } else if (state.phase === 'ready' && state.error !== previous.error && state.error) {
-          // Install-stage failure (e.g. the installer failed to spawn after a
-          // verified download). Without this the 'ready' message stays up and
-          // the failure is only in the log file.
-          sendToLauncherWindow('launcher-update-error', {
-            message: state.error,
-            feed: state.feedLabel
-          });
         }
+      }
+
+      if (state.phase === 'ready' && state.error && state.error !== previous.error) {
+        // Install-stage failure (e.g. the installer failed to spawn after a
+        // verified download). Without this the 'ready' message stays up and
+        // the failure is only in the log file.
+        sendToLauncherWindow('launcher-update-error', {
+          message: state.error,
+          feed: state.feedLabel
+        });
       }
 
       if (state.phase === 'downloading' && state.percent !== previous.percent) {

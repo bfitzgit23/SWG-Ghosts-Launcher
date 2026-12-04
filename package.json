@@ -1,6 +1,6 @@
 {
   "name": "ghosts-launcher",
-  "version": "3.0.0",
+  "version": "3.0.7",
   "description": "SWG Ghosts Launcher",
   "main": "main.js",
   "author": "Ghosts_Dev",
@@ -50,7 +50,8 @@
     "electron-updater": "^5.3.0",
     "fs-extra": "^11.3.0",
     "proper-lockfile": "^4.1.2",
-    "random-access-file": "^4.1.2"
+    "random-access-file": "^4.1.2",
+    "semver": "^6.3.2"
   },
   "overrides": {
     "@electron/rebuild": "3.7.2",
@@ -115,6 +116,7 @@
       "notarize": true
     },
     "nsis": {
+      "artifactName": "Ghosts-Launcher-Setup-${version}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,

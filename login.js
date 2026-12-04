@@ -36,11 +36,11 @@ function ascii(value) {
   return result;
 }
 
-function accountVersion(username, password) {
+function accountVersion(username, password, clientVersion = CLIENT_VERSION) {
   const header = Buffer.allocUnsafe(6);
   header.writeUInt16LE(4, 0);
   header.writeUInt32LE(LOGIN_CLIENT_ID, 2);
-  return Buffer.concat([header, ascii(username), ascii(password), ascii(CLIENT_VERSION)]);
+  return Buffer.concat([header, ascii(username), ascii(password), ascii(clientVersion)]);
 }
 
 function crcTable() {
@@ -251,7 +251,7 @@ function send(socket, packet, host, port) {
  * Sign in to an SWGEmu login server and return { username, sessionId, accountId }.
  * Throws a short code-style error; callers convert it to a user-facing message.
  */
-async function createLoginSession(server, username, password, timeoutMs = 10000) {
+async function createLoginSession(server, username, password, timeoutMs = 10000, clientVersion = CLIENT_VERSION) {
   const { host, port } = endpoint(server);
   const socket = dgram.createSocket('udp4');
   const inbox = receiveQueue(socket);
@@ -288,7 +288,7 @@ async function createLoginSession(server, username, password, timeoutMs = 10000)
     }
 
     seed = response.readUInt32BE(6);
-    credentials = accountVersion(username, password);
+    credentials = accountVersion(username, password, clientVersion);
     const loginPacket = dataPacket(credentials, seed);
     credentials.fill(0);
     credentials = null;

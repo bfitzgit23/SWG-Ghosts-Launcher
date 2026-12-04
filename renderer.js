@@ -311,16 +311,18 @@ window.addEventListener('DOMContentLoaded', () => {
     // eif/stardust are the dormant SD (Stardust) profile, kept so an old saved
     // install still resolves; the launcher only offers the Pre-CU channels.
     if (version === 'eif' || version === 'stardust') return 'SD';
+    if (version === 'cu') return 'CU (HOLOCORE)';
     return version === 'precu-testcenter' ? 'PRE-CU TEST CENTER' : 'PRE-CU';
   }
 
   function versionValidExe(lowerName) {
-    // Both offered channels run SWGEmu.exe. SD never reaches this: it has no
-    // executable picker.
-    return lowerName === 'swgemu.exe';
+    // Pre-CU channels run SWGEmu.exe; CU runs the ProjectSWG client. SD never
+    // reaches this: it has no executable picker.
+    return lowerName === 'swgemu.exe' || lowerName === 'swgclient_r.exe';
   }
 
   function versionExeSettingKey(version) {
+    if (version === 'cu') return 'cuExecutable';
     return version === 'precu-testcenter' ? 'precuTestCenterExecutable' : 'precuExecutable';
   }
 
@@ -337,6 +339,9 @@ window.addEventListener('DOMContentLoaded', () => {
     if (installDir) {
       currentDirectoryElement.textContent = installDir;
       updateStatus(`${versionLabel(gameVersion)} install directory: ${installDir}`);
+    } else if (gameVersion === 'cu') {
+      currentDirectoryElement.textContent = 'CU client — managed by the ProjectSWG launcher';
+      updateStatus('CU Play starts the ProjectSWG launcher; no client folder is needed here.');
     } else {
       currentDirectoryElement.textContent = `No ${versionLabel(gameVersion)} install directory set`;
       updateStatus(`Set a ${versionLabel(gameVersion)} installation directory`);
@@ -423,6 +428,24 @@ window.addEventListener('DOMContentLoaded', () => {
   // Play button
   // ------------------------------
   playButton.addEventListener('click', async () => {
+    // CU is started by the ProjectSWG launcher, which owns the client, its
+    // login and its forwarder. Launching SwgClient_r.exe here is what makes
+    // the CU client show "Failed to Log In".
+    if (gameVersion === 'cu') {
+      try {
+        updateStatus('Starting the ProjectSWG launcher for CU (Holocore)...');
+        const result = await ipcRenderer.invoke('launch-game', null, null, 'cu');
+        if (!result || !result.success) {
+          updateStatus((result && result.error) || 'The ProjectSWG launcher did not start.');
+          return;
+        }
+        updateStatus('ProjectSWG launcher opened with your saved Ghosts login — press Play there to start CU.');
+      } catch (error) {
+        updateStatus(`CU launch failed: ${error.message}`);
+      }
+      return;
+    }
+
     if (!installDir) {
       updateStatus(`Please set the ${versionLabel(gameVersion)} install location first`);
       await showInstallLocationDialog();
@@ -466,7 +489,7 @@ window.addEventListener('DOMContentLoaded', () => {
         const valid = versionValidExe(pickedName);
 
         if (!valid) {
-          updateStatus(`Please select a client .exe (for example SWGEmu.exe) for the ${versionLabel(gameVersion)} client.`);
+          updateStatus(`Please select a client .exe (for example SWGEmu.exe or SwgClient_r.exe) for the ${versionLabel(gameVersion)} client.`);
           return;
         }
 
@@ -499,8 +522,8 @@ window.addEventListener('DOMContentLoaded', () => {
       // available from the buttons for repairing an install.
       const foundExeName = path.basename(exePath);
 
-      // Only the PRE-CU Test Center profile needs its login server retargeted;
-      // the live Pre-CU client already points at Ghosts.
+      // The PRE-CU Test Center and CU profiles need their login server
+      // retargeted; the live Pre-CU client already points at Ghosts.
       if (gameVersion === 'precu-testcenter') {
         updateStatus(`Configuring ${versionLabel(gameVersion)} login server...`);
         const loginResult = await ipcRenderer.invoke('configure-server-login', {

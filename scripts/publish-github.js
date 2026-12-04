@@ -240,7 +240,7 @@ async function main() {
   const version = pkg.version;
   const tag = args.tag || `v${version}`;
   const releaseName = version;
-  const exePath = path.join(DIST, `Ghosts Launcher Setup ${version}.exe`);
+  const exePath = path.join(DIST, `Ghosts-Launcher-Setup-${version}.exe`);
   const blockmapPath = `${exePath}.blockmap`;
   const exeName = `Ghosts-Launcher-Setup-${version}.exe`;
 

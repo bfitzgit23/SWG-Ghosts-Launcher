@@ -2,8 +2,9 @@
 'use strict';
 
 // Loads the real launcher page in an offscreen BrowserWindow and checks the
-// version picker: the NGE row must be gone, a saved NGE profile must come back
-// on Pre-CU, and a saved Test Center choice must survive.
+// version picker: CU must sit under the Pre-CU rows, the separate ProjectSWG
+// card must be gone, a saved NGE profile must come back on Pre-CU, and a saved
+// Test Center or CU choice must survive.
 //
 // Run with: npm run test:ui
 
@@ -65,6 +66,7 @@ app.whenReady().then(async () => {
     const cases = [
       ['nge', 'precu', 'A saved NGE profile comes back on Pre-CU'],
       ['precu-testcenter', 'precu-testcenter', 'A saved Test Center profile stays selected'],
+      ['cu', 'cu', 'A saved CU profile stays selected'],
       [null, 'precu', 'A fresh profile opens on Pre-CU']
     ];
 
@@ -82,8 +84,14 @@ app.whenReady().then(async () => {
     const radios = await win.webContents.executeJavaScript(
       `Array.from(document.querySelectorAll('input[name="game-version"]')).map((radio) => radio.value)`
     );
-    check('The picker offers only the two Pre-CU channels', JSON.stringify(radios), JSON.stringify(['precu', 'precu-testcenter']));
+    check('The picker offers Pre-CU, Test Center and CU', JSON.stringify(radios), JSON.stringify(['precu', 'precu-testcenter', 'cu']));
     check('No NGE radio remains', radios.includes('nge'), false);
+    const cardGone = await win.webContents.executeJavaScript(`document.getElementById('holocore-card') === null`);
+    check('The separate ProjectSWG card is gone', cardGone, true);
+    const cardButtons = await win.webContents.executeJavaScript(
+      `['holocore-play','holocore-browse','holocore-copy','holocore-login'].filter((id) => document.getElementById(id)).length`
+    );
+    check('No ProjectSWG card buttons remain', cardButtons, 0);
   } catch (error) {
     failures++;
     console.error(error);

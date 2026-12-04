@@ -753,7 +753,7 @@
         <div class="account-saved" id="account-saved" style="display:none;">
           <div>
             <strong id="account-name"></strong>
-            <div class="account-note">Saved login — Pre-CU and Test Center launch signed in.</div>
+            <div class="account-note">Saved login — Pre-CU and Test Center sign in; CU Play hands it to the ProjectSWG launcher.</div>
             <div class="account-note" id="account-protection" style="display:none;"></div>
           </div>
           <button class="mini-button" id="account-signout" type="button">SIGN OUT</button>
@@ -765,7 +765,7 @@
           <input id="account-password" name="password" type="password" maxlength="128" autocomplete="current-password" />
           <button class="side-button account-submit" id="account-signin" type="submit">SIGN IN</button>
         </form>
-        <div class="account-status" id="account-status" role="status" aria-live="polite">Save this login to skip sign-in on Pre-CU and Test Center.</div>
+        <div class="account-status" id="account-status" role="status" aria-live="polite">Save this login to skip sign-in on Pre-CU and Test Center, and to fill CU's ProjectSWG launcher login.</div>
       </div>
 
       <button class="side-button" id="quick-scan">QUICK SCAN</button>
@@ -781,6 +781,10 @@
           <label class="version-option" style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#FFFFFF; font-size:15px; font-weight:700;">
             <input type="radio" name="game-version" value="precu-testcenter" class="version-radio" style="accent-color:#4a9eff; width:16px; height:16px;">
             <span>SWG GHOSTS — PRE-CU TEST CENTER</span>
+          </label>
+          <label class="version-option" style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#FFFFFF; font-size:15px; font-weight:700;">
+            <input type="radio" name="game-version" value="cu" class="version-radio" style="accent-color:#4a9eff; width:16px; height:16px;">
+            <span>SWG GHOSTS — CU (HOLOCORE)</span>
           </label>
         </div>
       </div>
