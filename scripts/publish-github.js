@@ -296,6 +296,28 @@ async function main() {
     { name: 'latest.yml', file: manifestPath, size: fs.statSync(manifestPath).size },
   ];
 
+  // Platform builds may not all exist on the publishing host (macOS needs a Mac,
+  // Linux needs a Linux host), so publish whichever ones this build produced.
+  for (const extra of [
+    { name: `Ghosts-Launcher-${version}-x86_64.AppImage`, file: path.join(DIST, `Ghosts-Launcher-${version}-x86_64.AppImage`) },
+    { name: 'latest-linux.yml', file: path.join(DIST, 'latest-linux.yml') },
+    { name: `Ghosts-Launcher-${version}-mac-x64.zip`, file: path.join(DIST, `Ghosts-Launcher-${version}-mac-x64.zip`) },
+    { name: `Ghosts-Launcher-${version}-mac-arm64.zip`, file: path.join(DIST, `Ghosts-Launcher-${version}-mac-arm64.zip`) },
+    // Only a mac manifest for this build: dist can still hold one from an older
+    // mac publish, and advertising it would mislabel the release.
+    { name: 'latest-mac.yml', file: path.join(DIST, 'latest-mac.yml'), requireVersion: version },
+  ]) {
+    if (!fs.existsSync(extra.file)) continue;
+    if (extra.requireVersion) {
+      const found = (fs.readFileSync(extra.file, 'utf8').match(/^version:\s*(.+)$/m) || [])[1];
+      if (found !== extra.requireVersion) {
+        console.log(`  skipped stale ${extra.name} (version ${found || 'unknown'}, want ${version})`);
+        continue;
+      }
+    }
+    assets.push({ name: extra.name, file: extra.file, size: fs.statSync(extra.file).size });
+  }
+
   const auth = readToken();
   if (!args.verifyOnly && (!auth || args.dryRun)) {
     console.log('');
@@ -353,6 +375,16 @@ async function main() {
       console.log(`created release ${tag} (id ${release.id})`);
     } else {
       throw new Error(`could not look up release ${tag}: HTTP ${existing.status} ${existing.text.slice(0, 200)}`);
+    }
+
+    // Remove stale assets this release does not publish: a release labelled
+    // 3.0.8 must not keep offering an old 3.0.7 Linux build.
+    const wanted = new Set(assets.map((asset) => asset.name));
+    for (const stale of release.assets || []) {
+      if (wanted.has(stale.name)) continue;
+      const removed = await githubApi('DELETE', `/repos/${args.repo}/releases/assets/${stale.id}`, token);
+      if (removed.status !== 204) throw new Error(`could not remove stale asset ${stale.name}: HTTP ${removed.status}`);
+      console.log(`  removed stale asset ${stale.name}`);
     }
 
     for (const asset of assets) {

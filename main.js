@@ -15,9 +15,12 @@ const { startRelaunchWatcher } = require('./relaunch');
 const { createLoginSession } = require('./login');
 const { GAME_VERSION_VALUES } = require('./channels');
 
-// ---- DPI / scaling hard-fix (must be set BEFORE app ready) ----
+// ---- DPI / scaling hard-fix + instant scrolling (must be set BEFORE app ready) ----
 app.commandLine.appendSwitch('high-dpi-support', '1');
 app.commandLine.appendSwitch('force-device-scale-factor', '1');
+// Deliberate: wheel scrolls jump straight to the new offset instead of running
+// Chromium's animation, which is what made short scroll ranges feel sluggish.
+app.commandLine.appendSwitch('disable-smooth-scrolling');
 
 // One launcher window only. After an update the installer may start the app while
 // our relaunch watchdog starts it too; the loser hands focus over and exits.
@@ -817,11 +820,16 @@ function buildLoginArguments(endpoint, username, sessionId) {
     `loginServerPort0=${endpoint.port}`,
     `loginClientID=${username}`
   ];
-  args.push('-s', 'Station', 'subscriptionFeatures=1', 'gameFeatures=65535');
   if (sessionId) {
     if (!/^[\x21-\x7e]+$/.test(sessionId)) throw new Error('LOGIN_TOKEN_MALFORMED');
+    // The client's login screen reads its saved password from
+    // ClientGame.loginClientPassword, while the working session handoff
+    // uses sessionId. Send both under ClientGame so the prefill and the
+    // session login always agree.
     args.push(`sessionId=${sessionId}`);
+    args.push(`loginClientPassword=${sessionId}`);
   }
+  args.push('-s', 'Station', 'subscriptionFeatures=1', 'gameFeatures=65535');
   args.push('-s', 'SwgClient', 'allowMultipleInstances=true');
   return args;
 }

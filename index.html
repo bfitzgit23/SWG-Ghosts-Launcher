@@ -162,7 +162,9 @@
       /* Keep the added account panel below the window controls and above the
          progress panel. The old centered column grew over both. */
       top: 70px;
-      bottom: 220px;
+      /* The progress panel's measured top sits 176px from the window bottom and
+         paints over this column, so end the scrollable area just above it. */
+      bottom: 180px;
       display: flex;
       flex-direction: column;
       gap: 12px;
@@ -171,7 +173,13 @@
       max-height: none;
       overflow-y: auto;
       padding-right: 2px;
+      /* Keep the wheel inside the column instead of chaining it to the
+         non-scrolling body. */
+      overscroll-behavior: contain;
+      -webkit-app-region: no-drag;
+      scrollbar-gutter: stable;
     }
+
 
     .side-button {
       background: linear-gradient(to bottom, rgba(0,0,0,.85), rgba(0,0,0,.95));
@@ -311,8 +319,10 @@
       text-align: center;
       margin-top: 5px;
       margin-bottom: 5px;
-      max-height: 60px;
-      overflow-y: auto;
+      /* A second scroller inside the column swallowed the wheel and never moved
+         on its own 60px box; let the path grow so the column scrolls. */
+      max-height: none;
+      overflow: visible;
     }
 
     /* Modal */
@@ -683,6 +693,13 @@
       font-size: 11px;
       line-height: 1.35;
     }
+
+    /* Thin scrollbars: the default Chromium bar was the slow, chunky part of
+       the right-hand column. Keep the launcher's green/gold palette. */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: rgba(0,0,0,.35); border-radius: 4px; }
+    ::-webkit-scrollbar-thumb { background: rgba(102,255,102,.55); border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--green); }
 
 </style>
 </head>

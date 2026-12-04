@@ -11,6 +11,20 @@ window.addEventListener('DOMContentLoaded', () => {
   const minimizeButton = document.getElementById('minimize-button');
   const maximizeButton = document.getElementById('maximize-button');
 
+  // The launcher is a fixed panel: the only scrollable part is the right-hand
+  // column, so the wheel used to do nothing over the rest of the window.
+  // Forward it to that column wherever the pointer is.
+  const sideColumn = document.querySelector('.side-buttons');
+  window.addEventListener('wheel', (event) => {
+    if (!sideColumn || sideColumn.scrollHeight <= sideColumn.clientHeight) return;
+    if (event.target instanceof Element && event.target.closest('.side-buttons')) return;
+    // The settings modal scrolls itself; do not move the column behind it.
+    if (event.target instanceof Element && event.target.closest('.settings-modal, .modal-overlay')) return;
+    const before = sideColumn.scrollTop;
+    sideColumn.scrollTop = before + event.deltaY;
+    if (sideColumn.scrollTop !== before) event.preventDefault();
+  }, { passive: false });
+
   const playButton = document.getElementById('play-button');
   const quickScanButton = document.getElementById('quick-scan');
   const fullScanButton = document.getElementById('full-scan');

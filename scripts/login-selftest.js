@@ -182,6 +182,15 @@ async function saveTestAccount() {
     assert.strictEqual(precu.autoLogin, true);
     assert.strictEqual(precu.warning, null);
     assert.ok(precu.args.includes('sessionId=TESTTOKEN123'), precu.args.join(' '));
+    assert.ok(precu.args.includes('loginClientPassword=TESTTOKEN123'), precu.args.join(' '));
+    assert.ok(
+      precu.args.indexOf('sessionId=TESTTOKEN123') < precu.args.indexOf('Station'),
+      'the sessionId must be a ClientGame setting, not an argument after Station'
+    );
+    assert.ok(
+      precu.args.indexOf('loginClientPassword=TESTTOKEN123') < precu.args.indexOf('Station'),
+      'loginClientPassword must be a ClientGame setting, not an argument after Station'
+    );
     assert.deepStrictEqual(Array.from(loginAddressArgs(precu.args)), [
       'loginServerAddress0=login.swg-ghosts.online',
       'loginServerPort0=44453'
