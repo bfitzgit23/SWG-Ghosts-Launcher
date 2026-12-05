@@ -59,6 +59,10 @@ const PROJECTSWG_LAUNCHER_EXE = 'ProjectSWG.exe';
 const PROJECTSWG_APP_DIRECTORY = 'ProjectSWG';
 const PROJECTSWG_LOGIN_URL = `ws://${HOLOCORE_LOGIN_HOST}:${HOLOCORE_LOGIN_PORT}/game`;
 const PROJECTSWG_UPDATE_SERVER = 'projectswg_cu';
+// One-time installer bootstrap: only used when ProjectSWG.exe is not already
+// installed and this installer has never been downloaded before.
+const PROJECTSWG_INSTALLER_NAME = 'ProjectSWG-2.1.2.exe';
+const PROJECTSWG_INSTALLER_URL = 'https://swg-ghosts.online/launcher/ProjectSWG-2.1.2.exe';
 // The channels the launcher offers, and the only ones the saved login applies
 // to: the Pre-CU client and its Test Center both accept a session token.
 const ACCOUNT_VERSIONS = new Set(GAME_VERSION_VALUES);
@@ -923,6 +927,158 @@ function projectSwgLauncherPath() {
   }) || null;
 }
 
+function projectSwgInstallerPath() {
+  const settings = readSettingsFile();
+  if (typeof settings.projectSwgInstallerPath === 'string' && settings.projectSwgInstallerPath) {
+    return settings.projectSwgInstallerPath;
+  }
+  return path.join(app.getPath('downloads'), PROJECTSWG_INSTALLER_NAME);
+}
+
+// Streams the installer to a .part file and only replaces the target once the
+// whole response arrived. Progress is forwarded to the renderer so selecting
+// CU does not look frozen while ~80 MB downloads.
+function downloadProjectSwgInstaller(target) {
+  return new Promise((resolve, reject) => {
+    const temp = target + '.part';
+    let settled = false;
+    let file = null;
+
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      try { if (file) file.destroy(); } catch (_) {}
+      try { fs.unlinkSync(temp); } catch (_) {}
+      reject(error instanceof Error ? error : new Error(String(error)));
+    };
+
+    const request = (url, redirects = 0) => {
+      const req = https.get(url, { headers: HTTP_HEADERS }, (response) => {
+        if ([301, 302, 303, 307, 308].includes(response.statusCode) && response.headers.location && redirects < 5) {
+          req.setTimeout(0);
+          response.resume();
+          request(new URL(response.headers.location, url).toString(), redirects + 1);
+          return;
+        }
+        if (response.statusCode !== 200) {
+          response.resume();
+          fail(new Error(`Download failed with HTTP ${response.statusCode}`));
+          return;
+        }
+
+        const total = Number(response.headers['content-length'] || 0);
+        let downloaded = 0;
+        file = fs.createWriteStream(temp);
+        file.on('error', fail);
+        response.on('error', fail);
+        response.on('data', (chunk) => {
+          downloaded += chunk.length;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('projectswg-installer-progress', { downloaded, total });
+          }
+        });
+        response.pipe(file);
+        file.on('finish', () => {
+          // A response error can settle the promise before the write stream
+          // finishes flushing; never promote a partial file in that case.
+          if (settled) return;
+          if (total > 0 && downloaded !== total) {
+            fail(new Error(`Download was incomplete (${downloaded}/${total} bytes)`));
+            return;
+          }
+          file.close((closeError) => {
+            if (settled) return;
+            if (closeError) {
+              fail(closeError);
+              return;
+            }
+            try {
+              // A zero-byte or partial file never reaches this point.
+              if (fs.existsSync(target)) fs.rmSync(target, { force: true });
+              fs.renameSync(temp, target);
+            } catch (error) {
+              fail(error);
+              return;
+            }
+            if (settled) return;
+            settled = true;
+            resolve(target);
+          });
+        });
+      });
+      req.on('error', fail);
+      req.setTimeout(10 * 60 * 1000, () => req.destroy(new Error('Download timed out')));
+    };
+
+    request(PROJECTSWG_INSTALLER_URL);
+  });
+}
+
+let projectSwgInstallerDownload = null;
+
+// Download the ProjectSWG launcher installer at most once. The installed
+// launcher is checked first, then a file already in Downloads, then a
+// successful-download flag. Deleting the file later does not re-download it.
+async function ensureProjectSwgInstaller() {
+  if (projectSwgLauncherPath()) {
+    return { success: true, installed: true, downloaded: false };
+  }
+  if (projectSwgInstallerDownload) return projectSwgInstallerDownload;
+
+  projectSwgInstallerDownload = (async () => {
+    const settings = readSettingsFile();
+    const target = projectSwgInstallerPath();
+
+    let fileExists = false;
+    try {
+      const stat = fs.statSync(target);
+      fileExists = stat.isFile() && stat.size > 0;
+    } catch (_) {}
+
+    if (fileExists) {
+      try {
+        const latest = readSettingsFile();
+        latest.projectSwgInstallerDownloaded = true;
+        latest.projectSwgInstallerPath = target;
+        fs.mkdirSync(path.dirname(getSettingsPath()), { recursive: true });
+        fs.writeFileSync(getSettingsPath(), JSON.stringify(latest, null, 2));
+      } catch (_) {}
+      return { success: true, installed: false, downloaded: false, alreadyDownloaded: true, installerPath: target };
+    }
+
+    if (settings.projectSwgInstallerDownloaded === true) {
+      const savedPath = typeof settings.projectSwgInstallerPath === 'string' ? settings.projectSwgInstallerPath : null;
+      let savedPathExists = false;
+      if (savedPath) {
+        try { savedPathExists = fs.existsSync(savedPath) && fs.statSync(savedPath).isFile(); } catch (_) {}
+      }
+      return {
+        success: true,
+        installed: false,
+        downloaded: false,
+        alreadyDownloaded: true,
+        installerMissing: !savedPathExists,
+        installerPath: savedPathExists ? savedPath : null
+      };
+    }
+
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      await downloadProjectSwgInstaller(target);
+      const latest = readSettingsFile();
+      latest.projectSwgInstallerDownloaded = true;
+      latest.projectSwgInstallerPath = target;
+      fs.mkdirSync(path.dirname(getSettingsPath()), { recursive: true });
+      fs.writeFileSync(getSettingsPath(), JSON.stringify(latest, null, 2));
+      return { success: true, installed: false, downloaded: true, installerPath: target };
+    } catch (error) {
+      return { success: false, installed: false, downloaded: false, error: String((error && error.message) || error) };
+    }
+  })().finally(() => { projectSwgInstallerDownload = null; });
+
+  return projectSwgInstallerDownload;
+}
+
 // The ProjectSWG launcher keeps its own settings.json in %APPDATA%\ProjectSWG.
 // Play has to point it at Ghosts-Holocore: a local (username + password)
 // login entry for the game box, that entry selected, and the saved Ghosts
@@ -1025,6 +1181,22 @@ async function launchProjectSwgLauncher() {
 
   let launcherPath = projectSwgLauncherPath();
   if (!launcherPath) {
+    // The CU selection normally downloads this once. Play uses it directly
+    // instead of making the player hunt for the file.
+    const installer = await ensureProjectSwgInstaller();
+    if (installer && installer.installerPath && fs.existsSync(installer.installerPath)) {
+      try { await shell.openPath(installer.installerPath); } catch (_) {}
+      return {
+        success: false,
+        error: 'The ProjectSWG launcher installer has been opened. Finish installing it, then press Play again.'
+      };
+    }
+    if (installer && installer.success === false) {
+      return {
+        success: false,
+        error: 'Could not download the ProjectSWG launcher installer: ' + installer.error
+      };
+    }
     const picked = await dialog.showOpenDialog({
       title: 'Select ProjectSWG.exe (the ProjectSWG launcher that runs CU)',
       properties: ['openFile'],
@@ -1669,6 +1841,8 @@ function launchExecutable(exePath, extraArgs = []) {
     }
   });
 }
+
+ipcMain.handle('ensure-projectswg-installer', () => ensureProjectSwgInstaller());
 
 ipcMain.handle('launch-game', async (event, exePath, installDir, version = 'precu') => {
   // CU is started by the ProjectSWG launcher: it owns the client, its login

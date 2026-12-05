@@ -360,6 +360,33 @@ window.addEventListener('DOMContentLoaded', () => {
       currentDirectoryElement.textContent = `No ${versionLabel(gameVersion)} install directory set`;
       updateStatus(`Set a ${versionLabel(gameVersion)} installation directory`);
     }
+
+    // Also runs when CU is already the saved version at startup, so the
+    // one-time installer bootstrap does not depend on clicking the radio.
+    await ensureCuLauncher();
+  }
+
+  async function ensureCuLauncher() {
+    if (gameVersion !== 'cu') return;
+    updateStatus('CU selected — checking for the ProjectSWG launcher...');
+    try {
+      const installer = await ipcRenderer.invoke('ensure-projectswg-installer');
+      // The player may have switched channels while the download was running.
+      if (gameVersion !== 'cu') return;
+      if (installer && installer.installed) {
+        updateStatus('ProjectSWG launcher found — press Play.');
+      } else if (installer && installer.downloaded) {
+        updateStatus('ProjectSWG launcher installer downloaded (one time) — run it to install, then press Play.');
+      } else if (installer && installer.alreadyDownloaded) {
+        updateStatus(installer.installerPath
+          ? 'ProjectSWG launcher installer was already downloaded — run it once, then press Play.'
+          : 'The ProjectSWG launcher installer was already downloaded once and is no longer in Downloads; the launcher will not download it again.');
+      } else if (installer && installer.success === false) {
+        updateStatus(`Could not download the ProjectSWG launcher: ${installer.error || 'unknown error'}`);
+      }
+    } catch (error) {
+      updateStatus(`Could not check the ProjectSWG launcher: ${describeIpcError(error)}`);
+    }
   }
 
   async function showInstallLocationDialog() {
@@ -436,6 +463,14 @@ window.addEventListener('DOMContentLoaded', () => {
   ipcRenderer.on('launcher-update-error', (_event, info) => {
     // Every feed failed (or none answered). Say so instead of sitting silently.
     updateStatus(`Launcher update check failed (${info.feed || 'update feed'}): ${info.message || 'unknown error'}`);
+  });
+
+  ipcRenderer.on('projectswg-installer-progress', (_event, info) => {
+    if (gameVersion !== 'cu') return;
+    const percent = info && info.total ? Math.round((info.downloaded / info.total) * 100) : null;
+    updateStatus(percent === null
+      ? 'Downloading the ProjectSWG launcher installer (one time)...'
+      : `Downloading the ProjectSWG launcher installer (one time)... ${percent}%`);
   });
 
   // ------------------------------
@@ -1076,8 +1111,8 @@ window.addEventListener('DOMContentLoaded', () => {
   (async function init() {
     await loadSettings();
     await refreshAccount();
+    updateStatus('Ready');
     await loadVersionInstallDir();
     await refreshMaximizeIcon();
-    updateStatus('Ready');
   })();
 });

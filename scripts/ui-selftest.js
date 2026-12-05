@@ -26,6 +26,7 @@ ipcMain.handle('get-game-version', () => {
 ipcMain.handle('get-settings', () => ({}));
 ipcMain.handle('get-account', () => ({ signedIn: false }));
 ipcMain.handle('get-install-dir', () => null);
+ipcMain.handle('ensure-projectswg-installer', () => ({ success: true, installed: false, downloaded: false, alreadyDownloaded: true, installerPath: null }));
 ipcMain.handle('window:isMaximized', () => false);
 
 function checkedVersion(win) {
