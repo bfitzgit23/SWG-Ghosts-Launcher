@@ -69,6 +69,19 @@ const electronStub = {
 const stubs = {
   electron: electronStub,
   'electron-updater': { autoUpdater: {} },
+  dgram: {
+    createSocket: () => {
+      const socket = {
+        once: (event, callback) => {
+          if (event === 'error') setImmediate(() => callback(new Error('EADDRINUSE')));
+          return socket;
+        },
+        bind: () => {},
+        close: () => {}
+      };
+      return socket;
+    }
+  },
   './download': { downloadFileFromUrl: async () => ({}), HTTP_HEADERS: {} },
   './channels': require(path.join(ROOT, 'channels')),
   './machine-state': {
@@ -343,6 +356,37 @@ async function saveTestAccount() {
     assert.ok(tcLaunch && tcLaunch.success === true, JSON.stringify(tcLaunch));
     assert.ok(fs.readFileSync(loginCfg, 'utf8').includes('loginClientID=tester'));
   });
+
+  // ---- CU direct launch uses the local forwarder when it exists ----------
+  const directRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ghosts-login-test-direct-'));
+  const directCu = path.join(directRoot, 'CU');
+  fs.mkdirSync(path.join(directRoot, 'holocore-forwarder'), { recursive: true });
+  fs.mkdirSync(directCu, { recursive: true });
+  fs.writeFileSync(path.join(directRoot, 'holocore-forwarder', 'start-forwarder.vbs'), '');
+  fs.writeFileSync(path.join(directCu, 'SwgClient_r.exe'), '');
+  fs.writeFileSync(path.join(directCu, 'login.cfg'), '[ClientGame]\r\nloginServerAddress0=old\r\n', 'utf8');
+  fs.writeFileSync(
+    path.join(userData, 'settings.json'),
+    JSON.stringify({ cuInstallDir: directCu }, null, 2)
+  );
+  api.setAccount({ username: 'tester', password: 'secret' });
+  api.setLaunchResult({ success: true, argsApplied: true, pid: 1, method: 'CreateProcess' });
+  api.launchCalls.length = 0;
+  const directLaunch = await handlers['launch-game'](null, null, null, 'cu');
+  check('CU Play starts the client directly when the local forwarder exists', () => {
+    assert.ok(directLaunch && directLaunch.success === true, JSON.stringify(directLaunch));
+    assert.strictEqual(directLaunch.cuDirect, true);
+    assert.strictEqual(directLaunch.projectSwgLauncher, false);
+    assert.strictEqual(api.launchCalls.length, 1);
+    assert.strictEqual(api.launchCalls[0].exePath, path.join(directCu, 'SwgClient_r.exe'));
+    assert.ok(api.launchCalls[0].args.includes('loginServerPort0=44453'), JSON.stringify(api.launchCalls[0].args));
+  });
+  check('CU direct launch points login.cfg at the local forwarder', () => {
+    const directCfg = fs.readFileSync(path.join(directCu, 'login.cfg'), 'utf8');
+    assert.ok(directCfg.includes('loginServerAddress0=127.0.0.1'), directCfg);
+    assert.ok(directCfg.includes('loginServerPort0=44453'), directCfg);
+  });
+  fs.rmSync(path.join(userData, 'settings.json'), { force: true });
 
   // ---- CU leaves its client login config to the ProjectSWG launcher ------
   const cuConfig = await handlers['configure-server-login'](null, { version: 'cu', dir: installDir });

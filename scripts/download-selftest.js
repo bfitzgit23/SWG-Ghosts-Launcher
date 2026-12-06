@@ -30,10 +30,12 @@ const HOST = 'https://swg-ghosts.online';
 // 'eif' is the SD channel: the Stardust client. 'stardust' stays as an alias
 // for the 2.2.25 test command.
 const SD_BASE = HOST + '/tre/stardust/';
-const BASES = { precu: HOST + '/tre/', 'precu-testcenter': HOST + '/tre/', eif: SD_BASE, stardust: SD_BASE };
+const CU_BASE = HOST + '/tre/cu/';
+const BASES = { precu: HOST + '/tre/', 'precu-testcenter': HOST + '/tre/', cu: CU_BASE, eif: SD_BASE, stardust: SD_BASE };
 const MANIFESTS = {
   precu: HOST + '/tre/required-files.json',
   'precu-testcenter': HOST + '/tre/required-files.json',
+  cu: CU_BASE + 'required-files.json',
   eif: SD_BASE + 'required-files.json',
   stardust: SD_BASE + 'required-files.json'
 };
