@@ -373,19 +373,30 @@ async function saveTestAccount() {
   api.setLaunchResult({ success: true, argsApplied: true, pid: 1, method: 'CreateProcess' });
   api.launchCalls.length = 0;
   const directLaunch = await handlers['launch-game'](null, null, null, 'cu');
-  check('CU Play starts the client directly when the local forwarder exists', () => {
-    assert.ok(directLaunch && directLaunch.success === true, JSON.stringify(directLaunch));
-    assert.strictEqual(directLaunch.cuDirect, true);
-    assert.strictEqual(directLaunch.projectSwgLauncher, false);
-    assert.strictEqual(api.launchCalls.length, 1);
-    assert.strictEqual(api.launchCalls[0].exePath, path.join(directCu, 'SwgClient_r.exe'));
-    assert.ok(api.launchCalls[0].args.includes('loginServerPort0=44453'), JSON.stringify(api.launchCalls[0].args));
-  });
-  check('CU direct launch points login.cfg at the local forwarder', () => {
-    const directCfg = fs.readFileSync(path.join(directCu, 'login.cfg'), 'utf8');
-    assert.ok(directCfg.includes('loginServerAddress0=127.0.0.1'), directCfg);
-    assert.ok(directCfg.includes('loginServerPort0=44453'), directCfg);
-  });
+  // The forwarder is a Windows VBScript started with wscript.exe, so the direct
+  // launch exists on Windows only. Elsewhere CU Play must take the ProjectSWG
+  // launcher path instead of claiming a client launch it cannot make.
+  if (process.platform === 'win32') {
+    check('CU Play starts the client directly when the local forwarder exists', () => {
+      assert.ok(directLaunch && directLaunch.success === true, JSON.stringify(directLaunch));
+      assert.strictEqual(directLaunch.cuDirect, true);
+      assert.strictEqual(directLaunch.projectSwgLauncher, false);
+      assert.strictEqual(api.launchCalls.length, 1);
+      assert.strictEqual(api.launchCalls[0].exePath, path.join(directCu, 'SwgClient_r.exe'));
+      assert.ok(api.launchCalls[0].args.includes('loginServerPort0=44453'), JSON.stringify(api.launchCalls[0].args));
+    });
+    check('CU direct launch points login.cfg at the local forwarder', () => {
+      const directCfg = fs.readFileSync(path.join(directCu, 'login.cfg'), 'utf8');
+      assert.ok(directCfg.includes('loginServerAddress0=127.0.0.1'), directCfg);
+      assert.ok(directCfg.includes('loginServerPort0=44453'), directCfg);
+    });
+  } else {
+    check('CU Play does not take the Windows-only direct launch here', () => {
+      assert.ok(directLaunch, 'no launch result');
+      assert.notStrictEqual(directLaunch.cuDirect, true, JSON.stringify(directLaunch));
+      assert.strictEqual(api.launchCalls.length, 0);
+    });
+  }
   fs.rmSync(path.join(userData, 'settings.json'), { force: true });
 
   // ---- CU leaves its client login config to the ProjectSWG launcher ------

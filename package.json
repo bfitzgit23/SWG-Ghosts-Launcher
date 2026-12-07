@@ -1,6 +1,6 @@
 {
   "name": "ghosts-launcher",
-  "version": "3.0.11",
+  "version": "3.0.12",
   "description": "SWG Ghosts Launcher",
   "main": "main.js",
   "author": "Ghosts_Dev",
@@ -34,6 +34,7 @@
     "publish:github": "node scripts/publish-github.js",
     "test:updater": "node scripts/updater-selftest.js",
     "test:login": "node scripts/login-selftest.js",
+    "test:login-protocol": "node scripts/login-protocol-selftest.js",
     "test:ui": "electron scripts/ui-selftest.js"
   },
   "devDependencies": {

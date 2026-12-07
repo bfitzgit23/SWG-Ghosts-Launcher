@@ -162,12 +162,18 @@ function parseApplication(message) {
 
   const sessionId = message.toString('ascii', cursor.value, cursor.value + tokenLength);
   cursor.value += tokenLength;
+  // LoginClientToken: session length, session id, account id, station id,
+  // then the station account name.  The old code skipped the station id and
+  // four bytes of the name, so a successful login failed as malformed.
+  if (cursor.value + 8 > message.length) throw new Error('LOGIN_RESPONSE_MALFORMED');
   const accountId = message.readUInt32LE(cursor.value);
-  cursor.value += 8;
+  cursor.value += 4;
+  const stationId = message.readUInt32LE(cursor.value);
+  cursor.value += 4;
   const username = readAscii(message, cursor);
 
   if (!/^[\x21-\x7e]+$/.test(sessionId)) throw new Error('LOGIN_TOKEN_MALFORMED');
-  return { username, sessionId, accountId };
+  return { username, sessionId, accountId, stationId };
 }
 
 function receiveQueue(socket) {
@@ -248,7 +254,8 @@ function send(socket, packet, host, port) {
 }
 
 /**
- * Sign in to an SWGEmu login server and return { username, sessionId, accountId }.
+ * Sign in to an SWGEmu login server and return
+ * { username, sessionId, accountId, stationId }.
  * Throws a short code-style error; callers convert it to a user-facing message.
  */
 async function createLoginSession(server, username, password, timeoutMs = 10000, clientVersion = CLIENT_VERSION) {
