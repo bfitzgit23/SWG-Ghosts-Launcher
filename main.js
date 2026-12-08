@@ -5,6 +5,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, screen, safeStorage } = requ
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
@@ -534,6 +535,45 @@ ipcMain.handle('select-file', async () => {
 });
 
 // ------------------------------
+// Wine prefix / runner selection
+// ------------------------------
+// The game client is 32-bit, so the common case is a win32 prefix. These dialogs
+// are separate from select-directory so the picker title says what is being
+// chosen instead of reusing the install-folder wording.
+ipcMain.handle('select-wine-prefix', async () => {
+  const result = await dialog.showOpenDialog({
+    properties: ['openDirectory', 'createDirectory'],
+    title: 'Select Wine prefix folder'
+  });
+
+  if (!result.canceled && result.filePaths.length > 0) {
+    return result.filePaths[0];
+  }
+  return null;
+});
+
+ipcMain.handle('select-wine-runner', async () => {
+  const result = await dialog.showOpenDialog({
+    properties: ['openFile'],
+    title: 'Select a Wine or Proton runner',
+    filters: [
+      { name: 'Runner', extensions: ['*'] },
+      { name: 'All Files', extensions: ['*'] }
+    ]
+  });
+
+  if (!result.canceled && result.filePaths.length > 0) {
+    return result.filePaths[0];
+  }
+  return null;
+});
+
+ipcMain.handle('list-wine-runners', () => ({
+  platform: process.platform,
+  runners: listWineRunners()
+}));
+
+// ------------------------------
 function appendLauncherDiagnostic(message) {
   try {
     const logDir = path.join(app.getPath('userData'), 'logs');
@@ -897,9 +937,112 @@ function readSettingsFile() {
   }
 }
 
+// Resolve the prefix and user profile paths that a Windows program sees when it
+// runs under Wine. CU's ProjectSWG launcher keeps its settings in the Windows
+// %APPDATA% folder, which on Linux lives inside the prefix rather than in
+// ~/.config.
+function protonDataDirectory(compat) {
+  let dataPath = compat && compat.prefix
+    ? path.resolve(expandHomePath(compat.prefix))
+    : path.join(app.getPath('userData'), 'proton-prefix');
+  // Proton expects the compat-data folder and creates pfx/ inside it.
+  if (path.basename(dataPath).toLowerCase() === 'pfx') dataPath = path.dirname(dataPath);
+  return dataPath;
+}
+
+function effectiveWinePrefix(compat = compatibilitySettings()) {
+  const runner = resolveWineRunner(compat.runner);
+  if (runner.error) return null;
+  if (runner.kind === 'proton') {
+    return path.join(protonDataDirectory(compat), 'pfx');
+  }
+  return compat.prefix
+    ? path.resolve(expandHomePath(compat.prefix))
+    : path.join(os.homedir(), '.wine');
+}
+
+// The first real user profile in a prefix. Proton uses "steamuser"; a normal
+// Wine prefix uses the Linux account name. Prefer a profile that already has an
+// AppData/Roaming folder so a half-created prefix is not picked by accident.
+function wineUserDirectory(prefix) {
+  const usersRoot = path.join(prefix, 'drive_c', 'users');
+  const found = [];
+  try {
+    for (const entry of fs.readdirSync(usersRoot, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name.toLowerCase() !== 'public') found.push(entry.name);
+    }
+  } catch (_) {}
+
+  let accountName = '';
+  try { accountName = os.userInfo().username; } catch (_) {}
+
+  const ordered = [...new Set([
+    process.env.USER,
+    accountName,
+    'steamuser',
+    ...found
+  ].filter(Boolean))];
+
+  for (const name of ordered) {
+    const profile = path.join(usersRoot, name);
+    if (fs.existsSync(path.join(profile, 'AppData', 'Roaming'))) return profile;
+  }
+  return path.join(usersRoot, found[0] || process.env.USER || 'user');
+}
+
+// If a Windows program lives inside a Wine prefix, its %APPDATA% belongs to
+// that prefix. Deriving it from the executable is more reliable than assuming
+// the currently selected default prefix.
+function winePrefixForHostPath(hostPath) {
+  let dir = path.dirname(path.resolve(hostPath));
+  for (let depth = 0; depth < 12; depth++) {
+    if (path.basename(dir).toLowerCase() === 'drive_c') return path.dirname(dir);
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+// ProjectSWG stores Windows paths in its settings. Wine exposes the Linux
+// filesystem as Z: and the prefix as C:.
+function toWineWindowsPath(hostPath, prefix) {
+  const resolved = path.resolve(hostPath);
+  const driveC = path.join(prefix, 'drive_c');
+  if (resolved === driveC || resolved.startsWith(driveC + path.sep)) {
+    return 'C:' + resolved.slice(driveC.length).replace(/\//g, '\\');
+  }
+  return 'Z:' + resolved.replace(/\//g, '\\');
+}
+
+// The reverse: a saved C:\... path from ProjectSWG's own settings has to become
+// a host path before it can be checked or started.
+function wineWindowsPathToHost(windowsPath, prefix) {
+  const match = /^([A-Za-z]):[\\/](.*)$/.exec(String(windowsPath || ''));
+  if (!match || !prefix) return null;
+
+  const drive = match[1].toLowerCase();
+  const rest = match[2].replace(/\\/g, '/');
+  if (drive === 'c') return path.join(prefix, 'drive_c', rest);
+
+  try {
+    const dosDevice = path.join(prefix, 'dosdevices', `${drive}:`);
+    const target = fs.readlinkSync(dosDevice);
+    return path.resolve(path.dirname(dosDevice), target, rest);
+  } catch (_) {
+    return null;
+  }
+}
+
 function projectSwgLauncherPath() {
   const saved = readSettingsFile().projectSwgLauncherPath;
-  if (saved && typeof saved === 'string' && fs.existsSync(saved)) return saved;
+  if (saved && typeof saved === 'string') {
+    if (fs.existsSync(saved)) return saved;
+    if (process.platform !== 'win32') {
+      const translated = wineWindowsPathToHost(saved, effectiveWinePrefix());
+      if (translated && fs.existsSync(translated)) return translated;
+    }
+  }
 
   const candidates = [];
   const localAppData = process.env.LOCALAPPDATA;
@@ -913,14 +1056,37 @@ function projectSwgLauncherPath() {
   if (process.env['ProgramFiles(x86)']) {
     candidates.push(path.join(process.env['ProgramFiles(x86)'], PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE));
   }
-  // The ProjectSWG launcher is often installed on the same drive as the game
-  // client (for example G:\ProjectSWG next to G:\Ghosts_CU).
+
+  // On Linux/macOS the launcher is installed into the Wine prefix, not into a
+  // Windows environment variable, so look where the installer puts it.
+  if (process.platform !== 'win32') {
+    const prefix = effectiveWinePrefix();
+    if (prefix) {
+      const profile = wineUserDirectory(prefix);
+      candidates.push(
+        path.join(profile, 'AppData', 'Local', PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE),
+        path.join(profile, 'AppData', 'Local', 'Programs', PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE),
+        path.join(prefix, 'drive_c', 'Program Files', PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE),
+        path.join(prefix, 'drive_c', 'Program Files (x86)', PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE),
+        path.join(prefix, 'drive_c', PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE)
+      );
+    }
+  }
+
+  // The ProjectSWG launcher is often installed on the same drive/folder as the
+  // game client (for example G:\ProjectSWG next to G:\Ghosts_CU, or next to a
+  // Linux CU folder).
   const configured = readSettingsFile();
   const roots = new Set();
   for (const key of ['precuInstallDir', 'precuTestCenterInstallDir', 'cuInstallDir']) {
     const dir = configured[key];
     if (typeof dir !== 'string' || !dir) continue;
-    try { roots.add(path.parse(dir).root); } catch (_) {}
+    if (process.platform === 'win32') {
+      try { roots.add(path.parse(dir).root); } catch (_) {}
+    } else {
+      candidates.push(path.join(dir, PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE));
+      candidates.push(path.join(path.dirname(dir), PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE));
+    }
   }
   for (const root of roots) {
     const candidate = path.join(root, PROJECTSWG_APP_DIRECTORY, PROJECTSWG_LAUNCHER_EXE);
@@ -1089,12 +1255,25 @@ async function ensureProjectSwgInstaller() {
 // login entry for the game box, that entry selected, and the saved Ghosts
 // account filled in. Without this the launcher signs in to a different server
 // and the CU client fails with "Failed to Log In".
-function projectSwgSettingsPath() {
+function projectSwgSettingsPath(launcherPath) {
+  if (process.platform === 'win32') {
+    return path.join(app.getPath('appData'), PROJECTSWG_APP_DIRECTORY, 'settings.json');
+  }
+
+  // Wine maps Windows %APPDATA% to <prefix>/drive_c/users/<user>/AppData/Roaming.
+  // Use the prefix the launcher itself lives in when it is inside one.
+  const prefix = launcherPath ? winePrefixForHostPath(launcherPath) : null;
+  if (prefix) {
+    return path.join(wineUserDirectory(prefix), 'AppData', 'Roaming', PROJECTSWG_APP_DIRECTORY, 'settings.json');
+  }
   return path.join(app.getPath('appData'), PROJECTSWG_APP_DIRECTORY, 'settings.json');
 }
 
-function configureProjectSwgSettings() {
-  const settingsPath = projectSwgSettingsPath();
+function configureProjectSwgSettings(launcherPath) {
+  const winePrefix = process.platform !== 'win32' && launcherPath
+    ? winePrefixForHostPath(launcherPath)
+    : null;
+  const settingsPath = projectSwgSettingsPath(launcherPath);
   fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
 
   let settings = {};
@@ -1142,23 +1321,50 @@ function configureProjectSwgSettings() {
   if (!settings.update || typeof settings.update !== 'object') settings.update = {};
   if (!settings.update.local_path) {
     const cuInstallDir = readSettingsFile().cuInstallDir;
+    let updateHostPath;
     if (typeof cuInstallDir === 'string' && cuInstallDir) {
       // The ProjectSWG launcher owns the CU client; point its update folder at
       // the parent of a ...\CU install so it reuses the same client.
-      settings.update.local_path = path.basename(cuInstallDir).toLowerCase() === 'cu'
+      updateHostPath = path.basename(cuInstallDir).toLowerCase() === 'cu'
         ? path.dirname(cuInstallDir)
         : cuInstallDir;
     } else {
       // No Ghosts CU folder and no ProjectSWG update folder yet: give it a
       // concrete folder so its update server can download the CU client
       // instead of resolving a relative "CU" folder that does not exist.
-      settings.update.local_path = path.join(app.getPath('userData'), 'ProjectSWG');
+      updateHostPath = path.join(app.getPath('userData'), 'ProjectSWG');
     }
-  }
-  if (typeof settings.update.local_path === 'string' && path.isAbsolute(settings.update.local_path)) {
+
+    // ProjectSWG reads this setting as a Windows path. Under Wine a Linux path
+    // has to be expressed as Z:\... (or C:\... inside the prefix) or the
+    // launcher looks in a folder that does not exist.
+    if (process.platform === 'win32' || !winePrefix) {
+      settings.update.local_path = updateHostPath;
+    } else {
+      settings.update.local_path = toWineWindowsPath(updateHostPath, winePrefix);
+    }
+
     try {
       // The ProjectSWG launcher refuses to play unless its ...\CU folder
       // exists, so make sure it is there before it is opened.
+      fs.mkdirSync(path.join(updateHostPath, 'CU'), { recursive: true });
+    } catch (_) {}
+  }
+
+  // Older Linux builds wrote a Linux path here, which ProjectSWG under Wine
+  // cannot resolve. Convert it on the next launch.
+  if (process.platform !== 'win32' && winePrefix &&
+      typeof settings.update.local_path === 'string' &&
+      settings.update.local_path &&
+      !/^[A-Za-z]:[\\/]/.test(settings.update.local_path)) {
+    const hostPath = settings.update.local_path;
+    settings.update.local_path = toWineWindowsPath(hostPath, winePrefix);
+    try { fs.mkdirSync(path.join(hostPath, 'CU'), { recursive: true }); } catch (_) {}
+  }
+  if (process.platform === 'win32' &&
+      typeof settings.update.local_path === 'string' &&
+      path.isAbsolute(settings.update.local_path)) {
+    try {
       fs.mkdirSync(path.join(settings.update.local_path, 'CU'), { recursive: true });
     } catch (_) {}
   }
@@ -1291,12 +1497,43 @@ async function launchProjectSwgLauncher() {
     // The CU selection normally downloads this once. Play uses it directly
     // instead of making the player hunt for the file.
     const installer = await ensureProjectSwgInstaller();
-    if (installer && installer.installerPath && fs.existsSync(installer.installerPath)) {
-      try { await shell.openPath(installer.installerPath); } catch (_) {}
-      return {
-        success: false,
-        error: 'The ProjectSWG launcher installer has been opened. Finish installing it, then press Play again.'
+    const installerAlreadyLaunched = readSettingsFile().projectSwgInstallerLaunched === true;
+    if (installer && installer.installerPath && fs.existsSync(installer.installerPath) && !installerAlreadyLaunched) {
+      const markLaunched = () => {
+        try {
+          const settings = readSettingsFile();
+          settings.projectSwgInstallerLaunched = true;
+          fs.mkdirSync(path.dirname(getSettingsPath()), { recursive: true });
+          fs.writeFileSync(getSettingsPath(), JSON.stringify(settings, null, 2));
+        } catch (_) {}
       };
+
+      if (process.platform === 'win32') {
+        try { await shell.openPath(installer.installerPath); } catch (_) {}
+        markLaunched();
+        return {
+          success: false,
+          error: 'The ProjectSWG launcher installer has been opened. Finish installing it, then press Play again.'
+        };
+      }
+
+      // shell.openPath() asks the desktop to launch the .exe, and KDE/GNOME
+      // refuse to run executables that way ("For security reasons, launching
+      // executables is not allowed in this context"). Run the installer through
+      // the configured Wine runner instead.
+      try {
+        const result = await launchExecutable(installer.installerPath, []);
+        markLaunched();
+        return {
+          success: false,
+          error: `The ProjectSWG launcher installer is running through ${result.method || 'Wine'}. Finish installing it, then press Play again.`
+        };
+      } catch (error) {
+        return {
+          success: false,
+          error: 'Could not start the ProjectSWG installer through Wine: ' + error.message
+        };
+      }
     }
     if (installer && installer.success === false) {
       return {
@@ -1328,7 +1565,7 @@ async function launchProjectSwgLauncher() {
   }
 
   try {
-    configureProjectSwgSettings();
+    configureProjectSwgSettings(launcherPath);
   } catch (error) {
     return {
       success: false,
@@ -1700,6 +1937,267 @@ function focusGameWindow(pid, log) {
 // start it is Wine (or CrossOver's Wine bundle); find one instead of handing the
 // player a raw ENOEXEC. Probed once per launcher run and cached.
 let cachedWineBinary;
+
+// ------------------------------
+// Wine / Proton compatibility settings
+// ------------------------------
+// SWG is a 32-bit Direct3D 9 program. It needs a win32-style Wine environment,
+// and DXVK is not a usable renderer for it, so the launcher defaults to a
+// 32-bit prefix and forces Wine's own wined3d instead of any DXVK d3d9/dxgi
+// DLLs that may already be in the prefix.
+const DEFAULT_WINE_ARCH = 'win32';
+
+function compatibilitySettings() {
+  const settings = readSettingsFile();
+  return {
+    prefix: typeof settings.winePrefix === 'string' ? settings.winePrefix.trim() : '',
+    runner: typeof settings.wineRunner === 'string' ? settings.wineRunner.trim() : '',
+    arch: settings.wineArch === 'win64' ? 'win64' : DEFAULT_WINE_ARCH,
+    arguments: typeof settings.gameArguments === 'string' ? settings.gameArguments : '',
+    forceWineD3D: settings.forceWineD3D !== false
+  };
+}
+
+// Command-line splitter for the extra-arguments field. Whitespace separates
+// arguments; single or double quotes keep a space-containing argument together,
+// and a backslash escapes the next character outside single quotes.
+function splitGameArguments(input) {
+  const text = String(input == null ? '' : input);
+  const args = [];
+  let current = '';
+  let quote = null;
+  let started = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if (ch === '\\' && (text[i + 1] === '"' || text[i + 1] === '\\')) {
+        // Inside double quotes only \" and \\ are escapes; a Windows path keeps
+        // its backslashes instead of having them eaten.
+        current += text[++i];
+        started = true;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+
+    if (ch === '\\') {
+      if (i + 1 < text.length) current += text[++i];
+      else current += ch;
+      started = true;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      started = true;
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      if (started) {
+        args.push(current);
+        current = '';
+        started = false;
+      }
+      continue;
+    }
+
+    current += ch;
+    started = true;
+  }
+
+  if (quote) throw new Error('The extra launch arguments contain an unterminated quote.');
+  if (started) args.push(current);
+  return args;
+}
+
+function expandHomePath(value) {
+  return String(value || '').replace(/^~(?=$|[\\/])/, os.homedir());
+}
+
+function runnerKindFor(runnerPath) {
+  const base = path.basename(String(runnerPath || '').replace(/[\\/]+$/, '')).toLowerCase();
+  return base === 'proton' ? 'proton' : 'wine';
+}
+
+// An empty setting means "detect a system Wine". A saved value is used as-is so
+// a custom Wine build or a Proton install can be selected. Absolute paths must
+// exist; bare names such as "wine" are left to PATH.
+function resolveWineRunner(runnerSetting) {
+  const raw = String(runnerSetting || '').trim();
+  if (raw) {
+    const candidate = expandHomePath(raw);
+    if (path.isAbsolute(candidate)) {
+      try {
+        if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+          return { error: `The selected Wine runner was not found: ${candidate}` };
+        }
+      } catch (_) {
+        return { error: `The selected Wine runner cannot be read: ${candidate}` };
+      }
+    }
+    return {
+      command: candidate,
+      kind: runnerKindFor(candidate),
+      label: path.basename(candidate) || candidate
+    };
+  }
+
+  const auto = findWineBinary();
+  if (!auto) {
+    return {
+      error: 'No Wine or Proton runner was found. Install Wine with 32-bit support, or choose a runner in Settings.'
+    };
+  }
+  return { command: auto, kind: runnerKindFor(auto), label: auto };
+}
+
+function isExecutableFile(candidate) {
+  try {
+    const stat = fs.statSync(candidate);
+    if (!stat.isFile()) return false;
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// Build the list the settings dropdown offers: PATH wines, Bottles/Lutris wine
+// builds, and Steam/Proton installs. Detection is best-effort; the custom-runner
+// field covers anything this misses.
+function listWineRunners() {
+  const runners = [];
+  const seen = new Set();
+
+  const add = (runnerPath, label) => {
+    if (!runnerPath || typeof runnerPath !== 'string') return;
+    const resolved = expandHomePath(runnerPath);
+    if (!path.isAbsolute(resolved)) return;
+    let key;
+    try { key = fs.realpathSync(resolved); } catch (_) { key = resolved; }
+    if (seen.has(key)) return;
+    seen.add(key);
+    runners.push({
+      path: resolved,
+      label: label || path.basename(resolved),
+      kind: runnerKindFor(resolved)
+    });
+  };
+
+  if (process.env.GHOSTS_WINE) add(process.env.GHOSTS_WINE, 'GHOSTS_WINE');
+
+  const { spawnSync } = require('child_process');
+  for (const name of ['wine', 'wine64', 'wine-stable', 'wine-staging']) {
+    try {
+      const found = spawnSync('which', [name], { encoding: 'utf8', timeout: 2000 });
+      if (found.status === 0) {
+        const first = String(found.stdout || '').trim().split(/\r?\n/)[0];
+        if (first) add(first, `${name} (system)`);
+      }
+    } catch (_) {}
+  }
+
+  const home = os.homedir();
+
+  // Steam and Steam-compat-tool Proton builds.
+  const protonRoots = [
+    path.join(home, '.steam', 'steam', 'steamapps', 'common'),
+    path.join(home, '.local', 'share', 'Steam', 'steamapps', 'common'),
+    path.join(home, '.steam', 'root', 'steamapps', 'common'),
+    path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam', 'steamapps', 'common'),
+    path.join(home, '.local', 'share', 'Steam', 'compatibilitytools.d')
+  ];
+  for (const root of protonRoots) {
+    let entries = [];
+    try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch (_) { continue; }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const proton = path.join(root, entry.name, 'proton');
+      if (isExecutableFile(proton)) add(proton, `${entry.name} (Proton)`);
+    }
+  }
+
+  // Bottles and Lutris keep their Wine builds under a runners directory.
+  const wineRoots = [
+    path.join(home, '.local', 'share', 'bottles', 'runners'),
+    path.join(home, '.local', 'share', 'lutris', 'runners', 'wine')
+  ];
+  for (const root of wineRoots) {
+    let entries = [];
+    try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch (_) { continue; }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const wine = path.join(root, entry.name, 'bin', 'wine');
+      if (isExecutableFile(wine)) add(wine, `${entry.name} (Wine build)`);
+    }
+  }
+
+  for (const candidate of [
+    '/opt/wine-stable/bin/wine',
+    '/opt/wine-staging/bin/wine',
+    '/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/bin/wine',
+    '/Applications/Whisky.app/Contents/Resources/wine/bin/wine64'
+  ]) {
+    if (isExecutableFile(candidate)) add(candidate, path.basename(path.dirname(path.dirname(candidate))) || 'Wine');
+  }
+
+  return runners;
+}
+
+// Environment for the selected runner. A newly created Wine prefix gets the
+// configured architecture; an existing prefix is never forced to a different
+// one, because Wine refuses to start when WINEARCH disagrees with it.
+function buildRunnerEnvironment(compat, runner) {
+  const env = { ...process.env };
+
+  if (runner.kind === 'proton') {
+    // Proton expects the compat-data folder and creates pfx/ inside it.
+    const dataPath = protonDataDirectory(compat);
+    try { fs.mkdirSync(dataPath, { recursive: true }); } catch (_) {}
+
+    env.STEAM_COMPAT_DATA_PATH = dataPath;
+    if (!env.STEAM_COMPAT_CLIENT_INSTALL_PATH) {
+      env.STEAM_COMPAT_CLIENT_INSTALL_PATH = path.join(os.homedir(), '.local', 'share', 'Steam');
+    }
+    if (compat.forceWineD3D) {
+      // DXVK is Proton's default D3D renderer; the 32-bit SWG client needs WineD3D.
+      env.PROTON_USE_WINED3D = '1';
+    }
+    return env;
+  }
+
+  if (compat.prefix) {
+    const prefix = path.resolve(expandHomePath(compat.prefix));
+    env.WINEPREFIX = prefix;
+    if (!fs.existsSync(prefix)) {
+      env.WINEARCH = compat.arch === 'win64' ? 'win64' : 'win32';
+      try { fs.mkdirSync(path.dirname(prefix), { recursive: true }); } catch (_) {}
+    }
+  }
+
+  if (compat.forceWineD3D) {
+    // "b" is Wine's builtin DLL, so a DXVK d3d9/dxgi left in the prefix from
+    // another game is not picked up. DXVK cannot render this 32-bit client.
+    const required = 'd3d9=b;d3d10core=b;d3d11=b;dxgi=b';
+    env.WINEDLLOVERRIDES = env.WINEDLLOVERRIDES
+      ? `${env.WINEDLLOVERRIDES};${required}`
+      : required;
+  }
+
+  return env;
+}
 function findWineBinary() {
   if (process.platform === 'win32') return null;
   if (cachedWineBinary !== undefined) return cachedWineBinary;
@@ -1715,7 +2213,7 @@ function findWineBinary() {
       '/Applications/Whisky.app/Contents/Resources/wine/bin/wine64'
     );
   } else {
-    candidates.push('wine', 'wine64');
+    candidates.push('wine', 'wine64', 'wine-stable', 'wine-staging');
   }
 
   const { spawnSync } = require('child_process');
@@ -1776,12 +2274,20 @@ function launchExecutable(exePath, extraArgs = []) {
       if (isWindows) return new Error(`Windows could not start ${exeName}: ${detail}`);
       return new Error(
         `Could not start ${exeName} on ${process.platform}: ${detail}. ` +
-        'The game client is a Windows program; install Wine or CrossOver to run it here.'
+        'The game client is a Windows program; check the Wine runner and prefix in Settings.'
       );
     };
 
     // Only a Windows executable needs Wine; a native wrapper starts directly.
-    const wineBinary = !isWindows && /\.exe$/i.test(exeName) ? findWineBinary() : null;
+    const compat = !isWindows ? compatibilitySettings() : null;
+    let runner = null;
+    if (!isWindows && /\.exe$/i.test(exeName)) {
+      runner = resolveWineRunner(compat.runner);
+      if (runner.error) {
+        reject(new Error(runner.error));
+        return;
+      }
+    }
 
     const startWithPowerShell = () => {
       const argumentList = args.length
@@ -1877,30 +2383,36 @@ function launchExecutable(exePath, extraArgs = []) {
         return;
       }
 
-      if (wineBinary) {
-        const child = spawn(wineBinary, [resolvedExe, ...args], {
+      if (runner) {
+        // Proton is driven through its own launcher ("proton run <exe>"); a Wine
+        // binary takes the executable directly.
+        const spawnArgs = runner.kind === 'proton'
+          ? ['run', resolvedExe, ...args]
+          : [resolvedExe, ...args];
+        const child = spawn(runner.command, spawnArgs, {
           cwd: exeDir,
+          env: buildRunnerEnvironment(compat, runner),
           detached: true,
           stdio: 'ignore',
           windowsHide: false
         });
 
         child.once('spawn', () => {
-          log(`Started ${exeName} through ${wineBinary}; PID=${child.pid}`);
+          log(`Started ${exeName} through ${runner.command}; PID=${child.pid}`);
           try { child.unref(); } catch (_) {}
           resolve({
             success: true,
             pid: child.pid,
             executable: resolvedExe,
-            method: `wine (${wineBinary})`,
+            method: `${runner.kind} (${runner.command})`,
             argsApplied: true,
-            message: `${exeName} launched through Wine`
+            message: `${exeName} launched through ${runner.kind === 'proton' ? 'Proton' : 'Wine'}`
           });
         });
 
         child.once('error', err => {
-          log(`Wine launch failed: ${err.code || ''} ${err.message || err}`);
-          reject(startError(`Wine could not start it (${err.message})`));
+          log(`${runner.kind} launch failed: ${err.code || ''} ${err.message || err}`);
+          reject(startError(`${runner.kind === 'proton' ? 'Proton' : 'Wine'} could not start it (${err.message})`));
         });
         return;
       }
@@ -2022,7 +2534,18 @@ ipcMain.handle('launch-game', async (event, exePath, installDir, version = 'prec
     }
   }
 
-  const result = await launchExecutable(exePath, login.args);
+  // Extra arguments from Settings are appended to the game's own command line.
+  // The login arguments stay first so the client's saved-session handoff is not
+  // disturbed by whatever the player adds.
+  let launchArgs = login.args;
+  try {
+    const extra = splitGameArguments(compatibilitySettings().arguments);
+    if (extra.length) launchArgs = launchArgs.concat(extra);
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+
+  const result = await launchExecutable(exePath, launchArgs);
   let autoLogin = login.autoLogin;
   let loginWarning = login.warning;
   // A de-elevated launch through explorer.exe cannot carry arguments at all, so

@@ -346,6 +346,8 @@
       padding: 25px;
       z-index: 1001;
       width: 420px;
+      max-height: calc(100vh - 60px);
+      overflow-y: auto;
       display: none;
       box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
       -webkit-app-region: no-drag;
@@ -582,13 +584,43 @@
       border-color: rgba(85, 223, 255, 0.45) !important;
     }
 
-    .settings-modal #timeout-input {
+    .settings-modal #timeout-input,
+    .settings-modal #wine-prefix-input,
+    .settings-modal #wine-runner-input,
+    .settings-modal #game-arguments-input {
       color: var(--ghosts-text) !important;
       caret-color: var(--ghosts-cyan) !important;
     }
 
     .settings-modal #save-settings {
       color: var(--ghosts-cyan) !important;
+    }
+
+    /* Wine runner / prefix / arguments rows */
+    .compat-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+      align-items: stretch;
+    }
+
+    .compat-row .compat-input {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .compat-row .compat-browse {
+      flex: 0 0 auto;
+      width: auto;
+      padding: 8px 12px;
+      font-size: 11px;
+    }
+
+    .compat-note {
+      margin-top: 8px;
+      color: #78cbd5;
+      font-size: 11px;
+      line-height: 1.4;
     }
 
     /* Saved Ghosts account — same dark teal / cyan treatment as the Uprising
@@ -747,6 +779,47 @@
     <div class="setting-item">
       <label class="setting-label">Connection Timeout (seconds)</label>
       <input type="number" class="setting-select" id="timeout-input" min="10" max="120" value="30">
+    </div>
+
+    <!-- Wine / Proton compatibility (Linux and macOS builds). Hidden on Windows
+         by renderer.js, where the Windows executables run natively. -->
+    <div class="setting-item wine-only" id="wine-runner-settings">
+      <label class="setting-label">Wine Runner</label>
+      <select class="setting-select" id="wine-runner-select">
+        <option value="">Auto-detect (system Wine)</option>
+      </select>
+      <div class="compat-row" id="wine-runner-custom-row" style="display:none;">
+        <input class="setting-select compat-input" id="wine-runner-input" placeholder="/path/to/wine or /path/to/proton" spellcheck="false">
+        <button class="mini-button compat-browse" id="wine-runner-browse" type="button">BROWSE</button>
+      </div>
+      <div class="compat-note">SWG is a 32-bit client. Pick a Wine build with 32-bit support, or a Proton install.</div>
+    </div>
+
+    <div class="setting-item wine-only" id="wine-prefix-settings">
+      <label class="setting-label">Wine Prefix</label>
+      <div class="compat-row">
+        <input class="setting-select compat-input" id="wine-prefix-input" placeholder="Default (~/.wine)" spellcheck="false">
+        <button class="mini-button compat-browse" id="wine-prefix-browse" type="button">BROWSE</button>
+      </div>
+      <label class="setting-label" style="margin-top:12px;">Prefix Architecture</label>
+      <select class="setting-select" id="wine-arch-select">
+        <option value="win32">32-bit (win32) — recommended for SWG</option>
+        <option value="win64">64-bit (win64)</option>
+      </select>
+      <div class="compat-note">Applied when the launcher creates the prefix. DXVK is not used: the client stays on WineD3D.</div>
+    </div>
+
+    <div class="setting-item" id="wine-arguments-settings">
+      <label class="setting-label">Extra Launch Arguments</label>
+      <input class="setting-select" id="game-arguments-input" placeholder="e.g. -s ClientGraphics screenWidth=1920" spellcheck="false">
+      <div class="compat-note">Appended to the game's command line. Quotes group an argument that contains spaces.</div>
+    </div>
+
+    <div class="setting-item wine-only">
+      <label>
+        <input type="checkbox" class="setting-checkbox" id="force-wined3d-checkbox" checked>
+        Force WineD3D (disable DXVK)
+      </label>
     </div>
 
     <button class="side-button" id="save-settings" style="margin-top: 20px; width: 100%;">SAVE SETTINGS</button>

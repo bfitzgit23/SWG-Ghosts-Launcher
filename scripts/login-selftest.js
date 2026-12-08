@@ -365,9 +365,19 @@ async function saveTestAccount() {
   fs.writeFileSync(path.join(directRoot, 'holocore-forwarder', 'start-forwarder.vbs'), '');
   fs.writeFileSync(path.join(directCu, 'SwgClient_r.exe'), '');
   fs.writeFileSync(path.join(directCu, 'login.cfg'), '[ClientGame]\r\nloginServerAddress0=old\r\n', 'utf8');
+  // Seed the downloaded installer so CU Play does not reach the network. On
+  // Linux the installer is what Play must start (through the Wine runner);
+  // shell.openPath() is refused by KDE with "launching executables is not
+  // allowed in this context".
+  const directInstaller = path.join(userData, 'ProjectSWG-2.1.2.exe');
+  fs.writeFileSync(directInstaller, '');
   fs.writeFileSync(
     path.join(userData, 'settings.json'),
-    JSON.stringify({ cuInstallDir: directCu }, null, 2)
+    JSON.stringify({
+      cuInstallDir: directCu,
+      projectSwgInstallerPath: directInstaller,
+      projectSwgInstallerDownloaded: true
+    }, null, 2)
   );
   api.setAccount({ username: 'tester', password: 'secret' });
   api.setLaunchResult({ success: true, argsApplied: true, pid: 1, method: 'CreateProcess' });
@@ -394,7 +404,11 @@ async function saveTestAccount() {
     check('CU Play does not take the Windows-only direct launch here', () => {
       assert.ok(directLaunch, 'no launch result');
       assert.notStrictEqual(directLaunch.cuDirect, true, JSON.stringify(directLaunch));
-      assert.strictEqual(api.launchCalls.length, 0);
+    });
+    check('CU Play starts the installer through the Wine runner, not shell.openPath', () => {
+      assert.strictEqual(api.launchCalls.length, 1, JSON.stringify(api.launchCalls));
+      assert.strictEqual(api.launchCalls[0].exePath, directInstaller);
+      assert.ok(/running through/i.test(String(directLaunch.error)), String(directLaunch.error));
     });
   }
   fs.rmSync(path.join(userData, 'settings.json'), { force: true });
