@@ -70,12 +70,31 @@ window.addEventListener('DOMContentLoaded', () => {
   const timeoutInput = document.getElementById('timeout-input');
   const saveSettingsButton = document.getElementById('save-settings');
 
+  // Wine / Proton settings (Linux and macOS builds)
+  const wineRunnerSelect = document.getElementById('wine-runner-select');
+  const wineRunnerInput = document.getElementById('wine-runner-input');
+  const wineRunnerCustomRow = document.getElementById('wine-runner-custom-row');
+  const wineRunnerBrowse = document.getElementById('wine-runner-browse');
+  const winePrefixInput = document.getElementById('wine-prefix-input');
+  const winePrefixBrowse = document.getElementById('wine-prefix-browse');
+  const wineArchSelect = document.getElementById('wine-arch-select');
+  const gameArgumentsInput = document.getElementById('game-arguments-input');
+  const forceWineD3DCheckbox = document.getElementById('force-wined3d-checkbox');
+
+  const isWindowsHost = typeof process !== 'undefined' && process.platform === 'win32';
+  if (isWindowsHost) {
+    document.querySelectorAll('.wine-only').forEach((element) => {
+      element.style.display = 'none';
+    });
+  }
+
   // State
   let isScanning = false;
   let isPaused = false;
   let accountBusy = false;
   let installDir = null;
   let gameVersion = 'precu';
+  let savedWineRunner = '';
   let lastDownloadUpdate = Date.now();
   let lastDownloadBytes = 0;
 
@@ -156,7 +175,9 @@ window.addEventListener('DOMContentLoaded', () => {
   function openSettingsModal() {
     modalOverlay.style.display = 'block';
     settingsModal.style.display = 'block';
-    loadSettings();
+    // The runner list walks PATH and the usual Steam/Bottles/Lutris folders, so
+    // only build it when the panel is actually opened.
+    loadSettings().then(() => populateWineRunners(savedWineRunner));
   }
 
   function closeSettingsModal() {
@@ -191,21 +212,122 @@ window.addEventListener('DOMContentLoaded', () => {
         autoUpdateCheckbox.checked = settings.autoUpdate || false;
         minimizeToTrayCheckbox.checked = settings.minimizeToTray || false;
         timeoutInput.value = settings.timeout || 30;
+
+        savedWineRunner = typeof settings.wineRunner === 'string' ? settings.wineRunner : '';
+        if (!isWindowsHost) {
+          if (winePrefixInput) winePrefixInput.value = settings.winePrefix || '';
+          if (wineArchSelect) wineArchSelect.value = settings.wineArch === 'win64' ? 'win64' : 'win32';
+          if (forceWineD3DCheckbox) forceWineD3DCheckbox.checked = settings.forceWineD3D !== false;
+        }
+        if (gameArgumentsInput) gameArgumentsInput.value = settings.gameArguments || '';
       }
     } catch (error) {
       console.error('Failed to load settings:', error);
     }
   }
 
+  // Fill the runner dropdown with detected Wine/Proton builds. The saved value
+  // wins: if it is not in the list (a removed build or a custom path) the custom
+  // row is shown so the path is not silently dropped.
+  async function populateWineRunners(savedRunner) {
+    if (!wineRunnerSelect || isWindowsHost) return;
+
+    let runners = [];
+    try {
+      const info = await ipcRenderer.invoke('list-wine-runners');
+      if (info && Array.isArray(info.runners)) runners = info.runners;
+    } catch (error) {
+      console.error('Failed to list Wine runners:', error);
+    }
+
+    while (wineRunnerSelect.options.length > 1) wineRunnerSelect.remove(1);
+
+    const customOption = document.createElement('option');
+    customOption.value = '__custom__';
+    customOption.textContent = 'Custom runner…';
+    wineRunnerSelect.appendChild(customOption);
+
+    for (const runner of runners) {
+      const option = document.createElement('option');
+      option.value = runner.path;
+      option.textContent = `${runner.label} — ${runner.path}`;
+      wineRunnerSelect.appendChild(option);
+    }
+
+    const saved = String(savedRunner || '');
+    const known = runners.some((runner) => runner.path === saved);
+
+    if (saved && !known) {
+      wineRunnerSelect.value = '__custom__';
+      if (wineRunnerInput) wineRunnerInput.value = saved;
+      if (wineRunnerCustomRow) wineRunnerCustomRow.style.display = 'flex';
+    } else {
+      wineRunnerSelect.value = saved || '';
+      if (wineRunnerInput) wineRunnerInput.value = '';
+      if (wineRunnerCustomRow) wineRunnerCustomRow.style.display = 'none';
+    }
+  }
+
+  if (wineRunnerSelect) {
+    wineRunnerSelect.addEventListener('change', () => {
+      const custom = wineRunnerSelect.value === '__custom__';
+      if (wineRunnerCustomRow) wineRunnerCustomRow.style.display = custom ? 'flex' : 'none';
+      if (!custom && wineRunnerInput) wineRunnerInput.value = '';
+      if (custom && wineRunnerInput) wineRunnerInput.focus();
+    });
+  }
+
+  if (wineRunnerBrowse) {
+    wineRunnerBrowse.addEventListener('click', async () => {
+      try {
+        const selected = await ipcRenderer.invoke('select-wine-runner');
+        if (!selected) return;
+        if (wineRunnerSelect) wineRunnerSelect.value = '__custom__';
+        if (wineRunnerInput) wineRunnerInput.value = selected;
+        if (wineRunnerCustomRow) wineRunnerCustomRow.style.display = 'flex';
+      } catch (error) {
+        updateStatus(`Could not select a runner: ${error.message}`);
+      }
+    });
+  }
+
+  if (winePrefixBrowse) {
+    winePrefixBrowse.addEventListener('click', async () => {
+      try {
+        const selected = await ipcRenderer.invoke('select-wine-prefix');
+        if (selected && winePrefixInput) winePrefixInput.value = selected;
+      } catch (error) {
+        updateStatus(`Could not select a prefix: ${error.message}`);
+      }
+    });
+  }
+
   async function saveSettings() {
     try {
+      const customRunner = wineRunnerSelect && wineRunnerSelect.value === '__custom__';
+      const runnerValue = isWindowsHost || !wineRunnerSelect
+        ? ''
+        : (customRunner
+          ? String((wineRunnerInput && wineRunnerInput.value) || '').trim()
+          : wineRunnerSelect.value);
+
       const settings = {
         scanMode: scanModeSelect ? scanModeSelect.value : 'quick',
         autoLaunch: autoLaunchCheckbox.checked,
         autoUpdate: autoUpdateCheckbox.checked,
         minimizeToTray: minimizeToTrayCheckbox.checked,
-        timeout: parseInt(timeoutInput.value, 10) || 30
+        timeout: parseInt(timeoutInput.value, 10) || 30,
+        gameArguments: gameArgumentsInput ? gameArgumentsInput.value : ''
       };
+
+      if (!isWindowsHost) {
+        settings.wineRunner = runnerValue;
+        settings.winePrefix = winePrefixInput ? winePrefixInput.value.trim() : '';
+        settings.wineArch = wineArchSelect && wineArchSelect.value === 'win64' ? 'win64' : 'win32';
+        settings.forceWineD3D = forceWineD3DCheckbox ? forceWineD3DCheckbox.checked : true;
+
+        savedWineRunner = runnerValue;
+      }
 
       await ipcRenderer.invoke('save-settings', settings);
       closeSettingsModal();
@@ -376,11 +498,15 @@ window.addEventListener('DOMContentLoaded', () => {
       if (installer && installer.installed) {
         updateStatus('ProjectSWG launcher found — press Play.');
       } else if (installer && installer.downloaded) {
-        updateStatus('ProjectSWG launcher installer downloaded (one time) — run it to install, then press Play.');
+        updateStatus(isWindowsHost
+          ? 'ProjectSWG launcher installer downloaded (one time) — run it to install, then press Play.'
+          : 'ProjectSWG launcher installer downloaded (one time) — press Play to run it through Wine, then press Play again.');
       } else if (installer && installer.alreadyDownloaded) {
         updateStatus(installer.installerPath
-          ? 'ProjectSWG launcher installer was already downloaded — run it once, then press Play.'
-          : 'The ProjectSWG launcher installer was already downloaded once and is no longer in Downloads; the launcher will not download it again.');
+          ? (isWindowsHost
+            ? 'ProjectSWG launcher installer was already downloaded — run it once, then press Play.'
+            : 'ProjectSWG launcher installer was already downloaded — press Play to run it through Wine once.')
+          : 'The ProjectSWG launcher installer was already downloaded once and is no longer in Downloads; select ProjectSWG.exe when Play asks for it, or download it again.');
       } else if (installer && installer.success === false) {
         updateStatus(`Could not download the ProjectSWG launcher: ${installer.error || 'unknown error'}`);
       }
